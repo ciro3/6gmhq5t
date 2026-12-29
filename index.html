@@ -19,7 +19,7 @@
 /* Mobile shell. Signs in to Dropbox once, then loads the board's own HTML from
    the chosen Dropbox folder and runs it with a small adapter, so Open and Save
    talk to Dropbox instead of the Files app. The file in Dropbox stays the only
-   copy of the board. With ?v=obs it opens the Dashboard (vault-home.html) the
+   copy of the board. With ?v=obs it opens the Dashboard (Enumerated.html) the
    same way, from a copy of the vault kept on the device. No paths or keys are stored in this page; they are
    entered on the device and kept there. */
 :root{
@@ -807,7 +807,7 @@ function vaultStore(core, cfg){
   'use strict';
   var idx = new Map();      // path inside the folder -> { p, rev, size, mod, text? }
   var meta = null, dbp = null, gen = {}, syncing = null;
-  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|vault-home\.html)$/;
+  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|Enumerated\.html|vault-home\.html)$/, V = 2;   // V goes up when TOP or KEEP does, so the folder is listed afresh
   function keep(p){ return TOP.test(p) || (KEEP.test(p) && !/(^|\/)(__pycache__|node_modules|\.[^\/]+)\//.test(p)); }
   // The text the Dashboard reads as it opens. Everything else is fetched when it is opened.
   function wantText(p, size){
@@ -893,7 +893,7 @@ function vaultStore(core, cfg){
   }
   async function run(progress){
     if(!meta) await load();
-    var cursor = meta && meta.complete ? meta.cursor : null, got;
+    var cursor = meta && meta.complete && meta.v === V ? meta.cursor : null, got;
     try{ got = await pull(cursor); }
     catch(e){ if(cursor && e.status === 409){ cursor = null; got = await pull(null); } else throw e; }
     var seen = new Map(), gone = [], changed = [];
@@ -935,7 +935,7 @@ function vaultStore(core, cfg){
     light.forEach(function(r){ idx.set(r.p, r); changed.push(r.p); });
     drop = drop.concat(missing.filter(function(p){ return idx.has(p); }));
     drop.forEach(function(p){ idx.delete(p); changed.push(p); });
-    meta = { complete: true, cursor: got.cursor, root: String(cfg.rootPath).toLowerCase(), at: Date.now() };
+    meta = { complete: true, v: V, cursor: got.cursor, root: String(cfg.rootPath).toLowerCase(), at: Date.now() };
     try{
       await tx('readwrite', function(f, m){
         light.forEach(function(r){ f.put(r); });
@@ -959,7 +959,8 @@ function vaultStore(core, cfg){
     return r.text;
   }
   return { load: load, info: info, sync: sync, clear: clear, saved: saved, text: text, put: put,
-           get: function(p){ return idx.get(p); }, all: function(){ return idx; }, state: function(){ return meta; } };
+           get: function(p){ return idx.get(p); },
+           page: function(){ return idx.get('Enumerated.html') || idx.get('vault-home.html'); },   /* the older name still works */ all: function(){ return idx; }, state: function(){ return meta; } };
 }
 
 /* ======================================================================
@@ -1013,7 +1014,7 @@ function appPages(core, cfg, store, api){
     '#cv-tabs svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}' +
     '#cv-tabs [aria-current]{color:var(--amber);}' +
     '.main{padding-bottom:calc(96px + env(safe-area-inset-bottom)) !important;}' +
-    '.toast{bottom:calc(76px + env(safe-area-inset-bottom)) !important;}' +
+    '#cvbar{display:none !important;}.toast{bottom:calc(76px + env(safe-area-inset-bottom)) !important;}' +
   '}@media print{#cv-tabs{display:none !important;}}';
   function current(){ if(!isObs) return 'tasks'; var a = location.hash.slice(1).split('/')[0] || 'home'; return a === 'doc' ? 'home' : a; }
   function paintTabs(){ if(bar) [].forEach.call(bar.children, function(b){ if(b.dataset.tab === current()) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }); }
@@ -1080,9 +1081,9 @@ function appPages(core, cfg, store, api){
     await ready;
     if(manual) api.showPtr('Checking Dropbox…');
     try{
-      var had = store.get('vault-home.html'), rev = had && had.rev, ch = await store.sync();
+      var had = store.page(), rev = had && had.rev, ch = await store.sync();
       sub('Up to date at ' + clock(Date.now()));
-      var now = store.get('vault-home.html');
+      var now = store.page();
       if(manual && now && now.rev !== rev){ api.showPtr('The Dashboard was updated, reopening…'); setTimeout(function(){ location.reload(); }, 400); return; }
       if(ch.length) document.dispatchEvent(new Event('visibilitychange'));   // the page compares its folder and redraws what changed
       if(manual) api.showPtr(ch.length ? 'Updated from Dropbox ✓' : 'Up to date ✓', 1400);
@@ -1099,7 +1100,7 @@ function appPages(core, cfg, store, api){
   document.addEventListener('click', function(e){
     var a = e.target.closest && e.target.closest('a[href]'); if(!a) return;
     var h = a.getAttribute('href');
-    if(/^tasks-dashboard\.html/.test(h)){ e.preventDefault(); e.stopPropagation(); go('tasks', h.replace(/^[^#]*/, '')); }
+    if(/^(enumerated\/tasks|tasks-dashboard)\.html/.test(h)){ e.preventDefault(); e.stopPropagation(); go('tasks', h.replace(/^[^#]*/, '')); }
     else if(!/^(#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(h)){         // a file in the vault: Dropbox opens it, never this site
       e.preventDefault(); e.stopPropagation();
       var p = decodeURIComponent(h.replace(/[?#].*$/, '')).replace(/^cv\//, ''), at = p.lastIndexOf('/');
@@ -1207,7 +1208,7 @@ var CFG = {
   rootPath: ''      // the Dropbox folder, entered at setup and kept on the device
 };
 // Files inside that folder.
-var REL = { dashboard: '/tasks-dashboard.html', tasks: '/wiki/TASKS.md', archive: '/wiki/TASKS_ARCHIVE.md', lock: '/.praw-lock' };
+var REL = { dashboard: '/enumerated/tasks.html', dashboardOld: '/tasks-dashboard.html', tasks: '/wiki/TASKS.md', archive: '/wiki/TASKS_ARCHIVE.md', lock: '/.praw-lock' };
 function normRoot(r){
   r = String(r || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
   if(r && r.charAt(0) !== '/') r = '/' + r;
@@ -1328,7 +1329,8 @@ function setupError(msg){ $('setupError').textContent = msg; $('setupError').cla
 
 async function dashboardHtml(){
   var meta = await core.metadata(CFG.dashboardPath);
-  if(!meta) throw new Error(CFG.dashboardPath + ' was not found in Dropbox.');
+  if(!meta){ CFG.dashboardPath = CFG.rootPath + REL.dashboardOld; meta = await core.metadata(CFG.dashboardPath); }   // before the 29 Dec 2026 rename
+  if(!meta) throw new Error(CFG.rootPath + REL.dashboard + ' was not found in Dropbox.');
   var cached = null; try{ cached = JSON.parse(localStorage.getItem(CFG.dashCacheKey)); }catch(e){}
   if(cached && cached.rev === meta.rev && typeof cached.html === 'string') return cached.html;
   var d = await core.download(CFG.dashboardPath);
@@ -1429,7 +1431,7 @@ function seedObservatory(html){
 }
 async function openObservatory(){
   var m = await store.load();
-  if(!m || !m.complete || !store.get('vault-home.html')){
+  if(!m || !m.complete || !store.page()){
     $('loadingText').textContent = 'Saving your vault on this device. This happens once.';
     $('progress').classList.remove('hidden');
     await store.sync(function(done, total, bytes){
@@ -1437,8 +1439,8 @@ async function openObservatory(){
       $('progressText').textContent = done + ' of ' + total + ' files, ' + (bytes / 1e6).toFixed(1) + ' MB in all';
     });
   }
-  var page = store.get('vault-home.html');
-  if(!page) throw new Error(CFG.rootPath + '/vault-home.html was not found in Dropbox.');
+  var page = store.page();
+  if(!page) throw new Error(CFG.rootPath + '/Enumerated.html was not found in Dropbox.');
   await seedObservatory(page.text);
   handOver(page.text);
 }
