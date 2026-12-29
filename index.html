@@ -19,7 +19,8 @@
 /* Mobile shell. Signs in to Dropbox once, then loads the board's own HTML from
    the chosen Dropbox folder and runs it with a small adapter, so Open and Save
    talk to Dropbox instead of the Files app. The file in Dropbox stays the only
-   copy of the board. No paths or keys are stored in this page; they are
+   copy of the board. With ?v=obs it opens the Observatory (vault-home.html) the
+   same way, from a copy of the vault kept on the device. No paths or keys are stored in this page; they are
    entered on the device and kept there. */
 :root{
   color-scheme: light;
@@ -74,6 +75,11 @@ button:disabled, a.btn[aria-disabled=true]{ opacity:0.45; cursor:not-allowed; }
   animation:spin .9s linear infinite; }
 @keyframes spin{ to{ transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce){ .spinner{ animation:none; } }
+.track{ max-width:260px; height:6px; margin:16px auto 8px; border-radius:3px; background:var(--border); overflow:hidden; }
+.track i{ display:block; height:100%; width:0; background:var(--amber); transition:width .2s; }
+[data-app=obs] .brand .sub, [data-app=obs] .brand h1{ font-size:0; }
+[data-app=obs] .brand h1::after{ content:'Observatory'; font-size:24px; }
+[data-app=obs] .brand .sub::after{ content:'Your vault, straight from Dropbox'; font-size:13px; }
 .hidden{ display:none !important; }
 code{ font-family:var(--mono); font-size:12px; background:var(--well); padding:1px 5px; border-radius:4px; }
 </style>
@@ -88,9 +94,11 @@ code{ font-family:var(--mono); font-size:12px; background:var(--well); padding:1
   <div id="loading" class="loading">
     <div class="spinner"></div>
     <div id="loadingText">Loading your board from Dropbox…</div>
+    <div id="progress" class="hidden"><div class="track"><i id="progressBar"></i></div><div id="progressText" class="sub"></div></div>
     <div id="loadError" class="err hidden"></div>
     <div id="loadActions" class="hidden" style="max-width:320px;margin:10px auto 0;">
       <button class="primary" id="retryBtn">Try again</button>
+      <button id="otherBtn" class="hidden">Open tasks</button>
       <button id="resetBtn">Disconnect Dropbox</button>
     </div>
   </div>
@@ -259,7 +267,7 @@ function dbxCore(cfg){
    revision last read, so a change made elsewhere in between is refused,
    never overwritten.
    ====================================================================== */
-function shimMain(core, cfg){
+function shimMain(core, cfg, store, appPages){
   'use strict';
   var cache = {};   // lower-case path -> { rev, blob, lastModified }
   var log = [];     // recent errors, shown in the Dropbox menu
@@ -278,7 +286,10 @@ function shimMain(core, cfg){
     var meta = await core.metadata(this.path);
     if(!meta) throw domErr('NotFoundError', this.path + ' is not in Dropbox.');
     var c = cache[key];
-    if(!c || c.rev !== meta.rev){
+    var kept = cfg.app === 'obs' && (!c || c.rev !== meta.rev) && this.path.indexOf(cfg.rootPath + '/') === 0 && store.get(this.path.slice(cfg.rootPath.length + 1));
+    if(kept && kept.rev === meta.rev && kept.text != null){
+      c = cache[key] = { rev: kept.rev, blob: new Blob([kept.text]), lastModified: Date.parse(meta.server_modified) || Date.now() };
+    } else if(!c || c.rev !== meta.rev){
       var d = await core.download(this.path);
       c = cache[key] = { rev: d.meta.rev, blob: d.blob, lastModified: Date.parse(d.meta.server_modified) || Date.now() };
     }
@@ -286,7 +297,7 @@ function shimMain(core, cfg){
   };
   DbxFileHandle.prototype.createWritable = async function(opts){
     var self = this;
-    if(mode() === 'read') throw domErr('NotAllowedError', 'read-only on this phone. Nothing was saved. Switch in the ☁ menu.');
+    if(mode() === 'read') throw domErr('NotAllowedError', 'read-only on this phone. Nothing was saved. Switch in the ⋯ menu.');
     var c = cache[lower(self.path)];
     var parts = (opts && opts.keepExistingData && c) ? [c.blob] : [];
     var finished = false;
@@ -313,18 +324,20 @@ function shimMain(core, cfg){
     if(mode() === 'read') throw domErr('NotAllowedError', 'read-only on this phone. Nothing was saved.');
     try{
       if(cfg.lockPath && await core.metadata(cfg.lockPath)){
-        throw domErr('NoModificationAllowedError', 'a processing run is in progress (its lock file is present), so this save was held back. Tap Save once it finishes.');
+        throw domErr('NoModificationAllowedError', 'a processing run is in progress (its lock file is present), so this save was held back. ' + (cfg.app === 'obs' ? 'Try again once it finishes.' : 'Tap Save once it finishes.'));
       }
       var key = lower(this.path), c = cache[key];
       var res;
       try{ res = await core.upload(this.path, blob, c && c.rev); }
       catch(e){
-        if(e.status === 409 && /conflict/.test(e.summary || '')) throw domErr('InvalidStateError', 'TASKS.md changed in Dropbox while you were editing, so this save was refused. Reload, then redo the edit.');
+        if(e.status === 409 && /conflict/.test(e.summary || '')) throw domErr('InvalidStateError', baseName(this.path) + ' changed in Dropbox while you were editing, so this save was refused. ' + (cfg.app === 'obs' ? 'Try again.' : 'Reload, then redo the edit.'));
         if(/missing_scope|insufficient_scope|files\.content\.write/.test(e.summary || '')) throw domErr('NotAllowedError', 'the Dropbox app has no write permission. Add files.content.write in the App Console, then disconnect and reconnect.');
         throw e;
       }
       cache[key] = { rev: res.rev, blob: blob, lastModified: Date.parse(res.server_modified) || Date.now() };
       flashPill('saved');
+      // Keep the Observatory's saved copy in step, so it doesn't open on the old version.
+      try{ await store.saved(this.path.slice(cfg.rootPath.length + 1), { rev: res.rev, size: res.size, mod: Date.parse(res.client_modified || res.server_modified) || Date.now(), text: await blob.text() }); }catch(e){}
     }catch(e){
       note('Save: ' + e.message);
       if(e.dbxAuth) offerReconnect();
@@ -457,7 +470,7 @@ function shimMain(core, cfg){
     pill.title = ro ? 'Read-only: nothing on this phone is saved to Dropbox. Tap for options.' : 'Reading and saving TASKS.md in Dropbox. Tap for options.';
   }
   function flashPill(word){
-    if(!pill || mode() === 'read') return;
+    if(!pill || mode() === 'read' || cfg.app === 'obs') return;
     pill.textContent = '☁ ' + word;
     clearTimeout(flashPill.t);
     flashPill.t = setTimeout(paintPill, 1800);
@@ -466,12 +479,14 @@ function shimMain(core, cfg){
   function reloadBoard(){ location.reload(); }
   function openSheet(){
     if(sheet){ closeSheet(); return; }
+    var obs = cfg.app === 'obs';
     sheet = el('div', 'position:fixed;inset:0;z-index:400;background:rgba(0,0,0,0.35);display:flex;align-items:flex-end;justify-content:center;');
     sheet.onclick = function(e){ if(e.target === sheet) closeSheet(); };
-    var card = el('div', 'width:100%;max-width:480px;background:var(--panel-2,#fff);color:var(--text,#16241F);border-radius:14px 14px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom));font:14px/1.45 var(--sans,-apple-system,sans-serif);box-shadow:0 -8px 24px rgba(0,0,0,0.2);');
-    card.appendChild(el('div', 'font-family:var(--display,serif);font-weight:700;font-size:18px;margin-bottom:4px;', 'Board'));
+    var card = el('div', 'width:100%;max-width:480px;max-height:88vh;overflow:auto;background:var(--panel-2,var(--panel,#fff));color:var(--text,var(--ink,#16241F));border-radius:14px 14px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom));font:14px/1.45 var(--sans,-apple-system,sans-serif);box-shadow:0 -8px 24px rgba(0,0,0,0.2);');
+    card.appendChild(el('div', 'font-family:var(--sans,sans-serif);font-weight:700;font-size:18px;margin-bottom:4px;', obs ? 'Observatory' : 'Board'));
     // Display settings live here on a phone, where the header keeps only the essentials.
-    var fd = document.getElementById('fontDown'), fu = document.getElementById('fontUp'), fl = document.getElementById('fontLevel'), tb = document.getElementById('themeBtn');
+    function byId(a, b){ return document.getElementById(obs ? b : a); }
+    var fd = byId('fontDown', 'szD'), fu = byId('fontUp', 'szU'), fl = byId('fontLevel', 'szV'), tb = byId('themeBtn', 'theme');
     var sv = document.getElementById('saveBtn');
     if(sv && !sv.disabled){
       var sb2 = el('button', 'display:block;width:100%;margin:4px 0 8px;padding:12px;border-radius:9px;font:600 14px var(--sans,sans-serif);border:1px solid var(--amber,#B8841F);background:var(--amber,#B8841F);color:var(--on-amber,#2B1D06);', 'Save now');
@@ -481,37 +496,47 @@ function shimMain(core, cfg){
     if(fd && fu && fl){
       var row = el('div', 'display:flex;align-items:center;gap:8px;margin:6px 0 4px;');
       row.appendChild(el('span', 'flex:1;font-weight:600;', 'Text size'));
-      var lvl = el('span', 'min-width:48px;text-align:center;color:var(--muted,#5C7269);', fl.textContent);
-      function sz(b){ var x = el('button', 'padding:8px 14px;border-radius:9px;font:600 14px var(--sans,sans-serif);border:1px solid var(--border,#D3DFD8);background:var(--panel-3,#E7EFE9);color:var(--text,#16241F);', b === fd ? 'A−' : 'A+'); x.onclick = function(){ b.click(); lvl.textContent = fl.textContent; }; return x; }
+      var lvl = el('span', 'min-width:48px;text-align:center;color:var(--muted,var(--mute,#5C7269));', fl.textContent);
+      function sz(b){ var x = el('button', 'padding:8px 14px;border-radius:9px;font:600 14px var(--sans,sans-serif);border:1px solid var(--border,var(--line,#D3DFD8));background:var(--panel-3,var(--well,#E7EFE9));color:var(--text,var(--ink,#16241F));', b === fd ? 'A−' : 'A+'); x.onclick = function(){ b.click(); lvl.textContent = fl.textContent; }; return x; }
       row.appendChild(sz(fd)); row.appendChild(lvl); row.appendChild(sz(fu));
       card.appendChild(row);
     }
     if(tb){
       var trow = el('div', 'display:flex;align-items:center;gap:8px;margin:6px 0 10px;');
       trow.appendChild(el('span', 'flex:1;font-weight:600;', 'Appearance'));
-      var tbtn = el('button', 'padding:8px 14px;border-radius:9px;font:600 14px var(--sans,sans-serif);border:1px solid var(--border,#D3DFD8);background:var(--panel-3,#E7EFE9);color:var(--text,#16241F);', document.documentElement.getAttribute('data-theme') === 'dark' || (!document.documentElement.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches) ? 'Switch to light' : 'Switch to dark');
+      var tbtn = el('button', 'padding:8px 14px;border-radius:9px;font:600 14px var(--sans,sans-serif);border:1px solid var(--border,var(--line,#D3DFD8));background:var(--panel-3,var(--well,#E7EFE9));color:var(--text,var(--ink,#16241F));', document.documentElement.getAttribute('data-theme') === 'dark' || (!document.documentElement.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches) ? 'Switch to light' : 'Switch to dark');
       tbtn.onclick = function(){ tb.click(); closeSheet(); };
       trow.appendChild(tbtn);
       card.appendChild(trow);
     }
-    card.appendChild(el('div', 'font-weight:600;margin-top:6px;', 'Dropbox'));
-    card.appendChild(el('div', 'color:var(--muted,#5C7269);font-size:12.5px;margin-bottom:12px;', 'This board reads ' + cfg.tasksPath + ' from Dropbox. Saves go through only if the file has not changed since it was read, and are held while the lock file exists.'));
+    if(obs){
+      var u = document.getElementById('undoB'), ins = document.getElementById('insLink');
+      btn('Write', false, function(){ closeSheet(); location.hash = 'write'; });
+      if(ins) btn('Insights', false, function(){ closeSheet(); ins.click(); });
+      if(u && !u.disabled) btn(u.textContent.replace(/^\W+/, ''), false, function(){ closeSheet(); u.click(); });
+    }
+    card.appendChild(el('div', 'font-weight:600;margin-top:14px;', 'Dropbox'));
+    card.appendChild(el('div', 'color:var(--muted,var(--mute,#5C7269));font-size:12.5px;margin-bottom:12px;', obs ? 'A copy of the vault is kept on this device so it opens quickly and works without a connection. Only files that changed are downloaded again. Ticks and changes go straight to Dropbox.' : 'This board reads ' + cfg.tasksPath + ' from Dropbox. Saves go through only if the file has not changed since it was read, and are held while the lock file exists.'));
     function btn(text, primary, fn){
-      var b = el('button', 'display:block;width:100%;margin-top:8px;padding:12px;border-radius:9px;font:600 14px var(--sans,sans-serif);border:1px solid var(--border,#D3DFD8);' + (primary ? 'background:var(--amber,#B8841F);color:var(--on-amber,#2B1D06);border-color:var(--amber,#B8841F);' : 'background:var(--panel-3,#E7EFE9);color:var(--text,#16241F);'), text);
+      var b = el('button', 'display:block;width:100%;margin-top:8px;padding:12px;border-radius:9px;font:600 14px var(--sans,sans-serif);border:1px solid var(--border,var(--line,#D3DFD8));' + (primary ? 'background:var(--amber,#B8841F);color:var(--on-amber,#2B1D06);border-color:var(--amber,#B8841F);' : 'background:var(--panel-3,var(--well,#E7EFE9));color:var(--text,var(--ink,#16241F));'), text);
       b.onclick = fn; card.appendChild(b); return b;
     }
     var ro = mode() === 'read';
     card.appendChild(el('div', 'font-weight:600;margin-top:4px;', ro ? 'Mode: read-only' : 'Mode: read & write'));
-    btn(ro ? 'Switch to read & write' : 'Switch to read-only', true, function(){
+    btn(ro ? 'Switch to read & write' : 'Switch to read-only', !obs || ro, function(){
       var s = core.load(); s.mode = ro ? 'write' : 'read'; core.save(s); reloadBoard();
     });
-    btn('Reload board from Dropbox', false, reloadBoard);
+    btn(obs ? 'Check Dropbox now' : 'Reload board from Dropbox', false, obs ? function(){ closeSheet(); refreshNow(true); } : reloadBoard);
+    if(obs) btn('Clear the saved copy', false, async function(){
+      if(!confirm('Clear the copy of the vault kept on this device? Your files in Dropbox are not touched. It downloads again the next time you open the Observatory.')) return;
+      await store.clear(); pages.go('tasks');
+    });
     btn('Disconnect Dropbox on this phone', false, async function(){
       if(!confirm('Disconnect Dropbox? You will need to approve again to use the board here.')) return;
-      await core.signOut(); reloadBoard();
+      await store.clear(); await core.signOut(); try{ localStorage.removeItem(cfg.lastKey); }catch(e){} location.assign('./');
     });
     if(log.length){
-      var pre = el('div', 'margin-top:12px;max-height:120px;overflow:auto;font:11px/1.4 var(--mono,monospace);color:var(--muted,#5C7269);white-space:pre-wrap;word-break:break-word;', log.slice().reverse().join('\n'));
+      var pre = el('div', 'margin-top:12px;max-height:120px;overflow:auto;font:11px/1.4 var(--mono,monospace);color:var(--muted,var(--mute,#5C7269));white-space:pre-wrap;word-break:break-word;', log.slice().reverse().join('\n'));
       card.appendChild(el('div', 'margin-top:12px;font-size:12px;font-weight:600;', 'Recent problems'));
       card.appendChild(pre);
     }
@@ -532,14 +557,14 @@ function shimMain(core, cfg){
   function chooseFile(){
     return new Promise(function(resolve, reject){
       var o = el('div', 'position:fixed;inset:0;z-index:410;background:rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;padding:20px;');
-      var card = el('div', 'width:100%;max-width:380px;background:var(--panel-2,#fff);color:var(--text,#16241F);border-radius:12px;padding:16px;font:14px var(--sans,sans-serif);');
+      var card = el('div', 'width:100%;max-width:380px;background:var(--panel-2,var(--panel,#fff));color:var(--text,var(--ink,#16241F));border-radius:12px;padding:16px;font:14px var(--sans,sans-serif);');
       card.appendChild(el('div', 'font-weight:600;margin-bottom:8px;', 'Open from Dropbox'));
       cfg.knownFiles.forEach(function(f){
-        var b = el('button', 'display:block;width:100%;text-align:left;margin-top:6px;padding:11px;border-radius:8px;border:1px solid var(--border,#D3DFD8);background:var(--panel-3,#E7EFE9);color:inherit;font:inherit;', f);
+        var b = el('button', 'display:block;width:100%;text-align:left;margin-top:6px;padding:11px;border-radius:8px;border:1px solid var(--border,var(--line,#D3DFD8));background:var(--panel-3,var(--well,#E7EFE9));color:inherit;font:inherit;', f);
         b.onclick = function(){ o.remove(); resolve(f); };
         card.appendChild(b);
       });
-      var c = el('button', 'display:block;width:100%;margin-top:10px;padding:11px;border-radius:8px;border:none;background:transparent;color:var(--muted,#5C7269);font:inherit;', 'Cancel');
+      var c = el('button', 'display:block;width:100%;margin-top:10px;padding:11px;border-radius:8px;border:none;background:transparent;color:var(--muted,var(--mute,#5C7269));font:inherit;', 'Cancel');
       c.onclick = function(){ o.remove(); reject(domErr('AbortError', 'cancelled')); };
       card.appendChild(c);
       o.appendChild(card);
@@ -554,7 +579,7 @@ function shimMain(core, cfg){
   var ptr = null, ptrTimer = null;
   function ptrEl(){
     if(!ptr){
-      ptr = el('div', 'position:fixed;left:50%;top:calc(8px + env(safe-area-inset-top));transform:translate(-50%,-80px);z-index:450;padding:7px 13px;border-radius:16px;background:var(--panel-2,#fff);color:var(--text,#16241F);border:1px solid var(--border,#D3DFD8);font:600 12.5px var(--sans,-apple-system,sans-serif);box-shadow:0 3px 10px rgba(0,0,0,0.15);transition:transform .18s ease;pointer-events:none;white-space:nowrap;');
+      ptr = el('div', 'position:fixed;left:50%;top:calc(8px + env(safe-area-inset-top));transform:translate(-50%,-80px);z-index:450;padding:7px 13px;border-radius:16px;background:var(--panel-2,var(--panel,#fff));color:var(--text,var(--ink,#16241F));border:1px solid var(--border,var(--line,#D3DFD8));font:600 12.5px var(--sans,-apple-system,sans-serif);box-shadow:0 3px 10px rgba(0,0,0,0.15);transition:transform .18s ease;pointer-events:none;white-space:nowrap;');
       ptr.id = 'enum-ptr';
       document.body.appendChild(ptr);
     }
@@ -573,6 +598,7 @@ function shimMain(core, cfg){
   var refreshing = false;
   async function refreshNow(manual){
     if(refreshing) return;
+    if(cfg.app === 'obs') return pages.refresh(manual);
     refreshing = true;
     if(manual) showPtr('Checking Dropbox…');
     try{
@@ -605,7 +631,7 @@ function shimMain(core, cfg){
   (function pullToRefresh(){
     var startY = 0, startX = 0, pulling = false, dist = 0;
     document.addEventListener('touchstart', function(e){
-      pulling = !sheet && e.touches.length === 1 && (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
+      pulling = !sheet && !document.querySelector('dialog[open]') && !(e.target.closest && e.target.closest('.sky.tall,#cv-tabs')) && e.touches.length === 1 && (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
       if(pulling){ startY = e.touches[0].clientY; startX = e.touches[0].clientX; dist = 0; }
     }, { passive: true });
     document.addEventListener('touchmove', function(e){
@@ -621,7 +647,7 @@ function shimMain(core, cfg){
       pulling = false; dist = 0;
     }, { passive: true });
   })();
-  setInterval(function(){ if(!document.hidden && !sheet) refreshNow(false); }, cfg.autoRefreshMs || 60000);
+  if(cfg.app !== 'obs') setInterval(function(){ if(!document.hidden && !sheet) refreshNow(false); }, cfg.autoRefreshMs || 60000);
 
   // ---------- Phone layout ----------
   // Narrow screens only (desktop and tablet keep the board as is). Aims for a
@@ -725,31 +751,33 @@ function shimMain(core, cfg){
     });
   }
 
+  var pages = appPages(core, cfg, store, { mode: mode, el: el, domErr: domErr, note: note, showPtr: showPtr, offerReconnect: offerReconnect, hasUnsaved: hasUnsaved, Dir: DbxDirectoryHandle, FileHandle: DbxFileHandle });
   function mountUi(){
-    try{ var st = document.createElement('style'); st.id = 'enum-phone-css'; st.textContent = PHONE_CSS; document.head.appendChild(st); }catch(e){}
+    if(cfg.app !== 'obs') try{ var st = document.createElement('style'); st.id = 'enum-phone-css'; st.textContent = PHONE_CSS; document.head.appendChild(st); }catch(e){}
     pill = el('button');
     pill.id = 'enum-dbx-pill';
     pill.type = 'button';
     pill.onclick = openSheet;
-    var actions = document.querySelector('.board-actions');
+    var actions = document.querySelector(cfg.app === 'obs' ? '.bar' : '.board-actions');
     if(actions){
       pillInHeader = true;
       actions.appendChild(pill);
     } else {
-      pill.style.cssText = 'position:fixed;left:calc(10px + env(safe-area-inset-left));bottom:calc(10px + env(safe-area-inset-bottom));z-index:240;padding:6px 11px;border-radius:16px;border:1px solid var(--border,#D3DFD8);font:600 12px var(--sans,-apple-system,sans-serif);box-shadow:0 2px 8px rgba(0,0,0,0.12);cursor:pointer;';
+      pill.style.cssText = 'position:fixed;left:calc(10px + env(safe-area-inset-left));bottom:calc(10px + env(safe-area-inset-bottom));z-index:240;padding:6px 11px;border-radius:16px;border:1px solid var(--border,var(--line,#D3DFD8));font:600 12px var(--sans,-apple-system,sans-serif);box-shadow:0 2px 8px rgba(0,0,0,0.12);cursor:pointer;';
       document.body.appendChild(pill);
     }
     paintPill();
-    phoneText();
+    try{ pages.mount(); }catch(e){ note('Pages: ' + e.message); }
+    if(cfg.app !== 'obs') phoneText();
     wireSectionPicker();
     var pending = false;
-    new MutationObserver(function(){
+    if(cfg.app !== 'obs') new MutationObserver(function(){
       if(pending) return;
       pending = true;
       requestAnimationFrame(function(){ pending = false; phoneText(); });
     }).observe(document.body, { childList: true, subtree: true, characterData: true });
-    if(phoneQuery.addEventListener) phoneQuery.addEventListener('change', function(){ phoneText(); paintPill(); });
-    if(mode() === 'read'){
+    if(phoneQuery.addEventListener) phoneQuery.addEventListener('change', function(){ if(cfg.app !== 'obs') phoneText(); paintPill(); });
+    if(mode() === 'read' && cfg.app !== 'obs'){
       var bar = el('div', 'position:relative;z-index:230;padding:calc(7px + env(safe-area-inset-top)) 14px 7px;background:var(--amber,#B8841F);color:var(--on-amber,#2B1D06);font:600 12.5px var(--sans,sans-serif);text-align:center;', 'Read-only on this phone: you can look, but nothing you change here is saved to Dropbox.');
       bar.id = 'enum-ro-bar';
       document.body.insertBefore(bar, document.body.firstChild);
@@ -770,6 +798,393 @@ function shimMain(core, cfg){
 }
 
 /* ======================================================================
+   The saved copy of the vault, for the Observatory. Kept in this device's
+   own storage (IndexedDB). The first sync downloads every page once; after
+   that Dropbox is asked only "what changed since last time", and only those
+   files are downloaded. Self-contained, like dbxCore, because it is also
+   injected into the Observatory.
+   ====================================================================== */
+function vaultStore(core, cfg){
+  'use strict';
+  var idx = new Map();      // path inside the folder -> { p, rev, size, mod, text? }
+  var meta = null, dbp = null, gen = {}, syncing = null;
+  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|vault-home\.html)$/;
+  function keep(p){ return TOP.test(p) || (KEEP.test(p) && !/(^|\/)(__pycache__|node_modules|\.[^\/]+)\//.test(p)); }
+  // The text the Observatory reads as it opens. Everything else is fetched when it is opened.
+  function wantText(p, size){
+    return size < 2e6 && (TOP.test(p) || /^(wiki|playbooks|spaced_repetition|output\/articles)\/.*\.(md|json)$/.test(p) || /^projects\/([^\/]+\/)?README\.md$/.test(p));
+  }
+  function open(){
+    if(!dbp) dbp = new Promise(function(ok, no){
+      var r = indexedDB.open(cfg.vaultDb, 1);
+      r.onupgradeneeded = function(){ r.result.createObjectStore('files', { keyPath: 'p' }); r.result.createObjectStore('meta'); };
+      r.onsuccess = function(){ r.result.onclose = function(){ dbp = null; }; r.result.onversionchange = function(){ r.result.close(); dbp = null; }; ok(r.result); };
+      r.onerror = function(){ dbp = null; no(r.error); };
+      r.onblocked = function(){ dbp = null; no(new Error('storage is busy')); };
+    });
+    return dbp;
+  }
+  // iOS can drop the storage connection while the app is in the background, so try once more on a fresh one.
+  async function tx(mode, fn, again){
+    var db = await open();
+    try{
+      return await new Promise(function(ok, no){
+        var t = db.transaction(['files', 'meta'], mode), out = fn(t.objectStore('files'), t.objectStore('meta'));
+        t.oncomplete = function(){ ok(out && 'result' in out ? out.result : undefined); };
+        t.onerror = t.onabort = function(){ no(t.error || new Error('storage failed')); };
+      });
+    }catch(e){
+      if(again) throw e;
+      try{ db.close(); }catch(x){}
+      dbp = null;
+      return tx(mode, fn, true);
+    }
+  }
+  function put(recs){ return tx('readwrite', function(f){ recs.forEach(function(r){ f.put(r); }); }).catch(function(){ /* storage full or off: it still works from memory */ }); }
+  async function info(){
+    try{ meta = await tx('readonly', function(f, m){ return m.get('state'); }) || null; }catch(e){ meta = null; }
+    if(meta && meta.root !== String(cfg.rootPath).toLowerCase()){ await clear(); meta = null; }
+    return meta;
+  }
+  async function load(){
+    await info();
+    try{ var all = await tx('readonly', function(f){ return f.getAll(); }); idx = new Map(all.map(function(r){ return [r.p, r]; })); }catch(e){}
+    return meta;
+  }
+  async function clear(){
+    idx = new Map(); meta = null;
+    try{ await tx('readwrite', function(f, m){ f.clear(); m.clear(); }); }catch(e){}
+  }
+  function pause(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+  async function sturdy(fn){
+    for(var i = 0; ; i++){
+      try{ return await fn(); }
+      catch(e){ if(i >= 4 || e.dbxAuth || (e.status && e.status !== 429 && e.status < 500)) throw e; await pause(400 * Math.pow(2, i)); }
+    }
+  }
+  function rel(e){
+    var root = String(cfg.rootPath);
+    if(String(e.path_lower).indexOf(root.toLowerCase() + '/') !== 0) return null;
+    var p = String(e.path_display || e.path_lower).slice(root.length + 1), at = p.indexOf('/');
+    return at < 0 ? p : p.slice(0, at).toLowerCase() + p.slice(at);
+  }
+  async function fetchText(p){
+    var before = gen[p] || 0;
+    var d = await sturdy(function(){ return core.download(cfg.rootPath + '/' + p); });
+    var text = await d.blob.text();
+    if((gen[p] || 0) !== before) return null;      // saved from here meanwhile: that copy is newer
+    var r = { p: p, rev: d.meta.rev, size: d.meta.size, mod: Date.parse(d.meta.client_modified || d.meta.server_modified) || Date.now(), text: text };
+    idx.set(p, r);
+    return r;
+  }
+  async function pull(cursor){
+    var list = [], j;
+    async function rpc(ep, arg){ return (await sturdy(function(){ return core.call('rpc', ep, arg); })).json(); }
+    j = cursor ? await rpc('files/list_folder/continue', { cursor: cursor })
+               : await rpc('files/list_folder', { path: cfg.rootPath, recursive: true, limit: 2000 });
+    list = j.entries || [];
+    while(j.has_more){ j = await rpc('files/list_folder/continue', { cursor: j.cursor }); list = list.concat(j.entries || []); }
+    return { list: list, cursor: j.cursor };
+  }
+  // Brings the saved copy up to date. Returns the paths that changed. The place in Dropbox's
+  // list of changes is saved last, so a sync that is cut off picks up where it stopped.
+  function sync(progress){
+    if(!syncing) syncing = run(progress || function(){}).finally(function(){ syncing = null; });
+    return syncing;
+  }
+  async function run(progress){
+    if(!meta) await load();
+    var cursor = meta && meta.complete ? meta.cursor : null, got;
+    try{ got = await pull(cursor); }
+    catch(e){ if(cursor && e.status === 409){ cursor = null; got = await pull(null); } else throw e; }
+    var seen = new Map(), gone = [], changed = [];
+    got.list.forEach(function(e){
+      var p = rel(e); if(!p) return;
+      if(e['.tag'] === 'file'){ if(keep(p)) seen.set(p, e); }
+      else if(e['.tag'] === 'deleted'){
+        var low = p.toLowerCase();
+        seen.forEach(function(v, k){ if(k.toLowerCase() === low || k.toLowerCase().indexOf(low + '/') === 0) seen.delete(k); });
+        gone.push(low);
+      }
+    });
+    if(!cursor) idx.forEach(function(v, k){ if(!seen.has(k)) gone.push(k.toLowerCase()); });
+    var drop = [];
+    idx.forEach(function(v, k){
+      var low = k.toLowerCase();
+      if(!seen.has(k) && gone.some(function(g){ return low === g || low.indexOf(g + '/') === 0; })) drop.push(k);
+    });
+    var light = [], queue = [], bytes = 0;
+    seen.forEach(function(e, p){
+      var r = idx.get(p);
+      if(r && r.rev === e.rev && (r.text != null || !wantText(p, e.size))) return;
+      if(wantText(p, e.size)){ queue.push(p); bytes += e.size; }
+      else light.push({ p: p, rev: e.rev, size: e.size, mod: Date.parse(e.client_modified || e.server_modified) || Date.now() });
+    });
+    var total = queue.length, done = 0, missing = [], buf = [];
+    if(total) progress(0, total, bytes);
+    async function worker(){
+      while(queue.length){
+        var p = queue.shift();
+        try{ var r = await fetchText(p); if(r){ buf.push(r); changed.push(p); } }
+        catch(e){ if(e.status === 409) missing.push(p); else { queue = []; throw e; } }   // 409: removed again meanwhile
+        done++; progress(done, total, bytes);
+        if(buf.length >= 25) await put(buf.splice(0));
+      }
+    }
+    try{ await Promise.all([1,2,3,4,5,6,7,8].map(worker)); }
+    finally{ if(buf.length) await put(buf.splice(0)); }
+    light.forEach(function(r){ idx.set(r.p, r); changed.push(r.p); });
+    drop = drop.concat(missing.filter(function(p){ return idx.has(p); }));
+    drop.forEach(function(p){ idx.delete(p); changed.push(p); });
+    meta = { complete: true, cursor: got.cursor, root: String(cfg.rootPath).toLowerCase(), at: Date.now() };
+    try{
+      await tx('readwrite', function(f, m){
+        light.forEach(function(r){ f.put(r); });
+        drop.forEach(function(p){ f.delete(p); });
+        m.put(meta, 'state');
+      });
+    }catch(e){}
+    return changed;
+  }
+  // A file just saved from this device.
+  async function saved(p, r){
+    gen[p] = (gen[p] || 0) + 1;
+    var rec = { p: p, rev: r.rev, size: r.size, mod: r.mod, text: r.text };
+    idx.set(p, rec);
+    if(meta || await info()) await put([rec]);
+  }
+  async function text(p){
+    var r = idx.get(p);
+    if(!r) throw new Error(p + ' is not in the vault.');
+    if(r.text == null){ r = await fetchText(p) || idx.get(p); await put([r]); }
+    return r.text;
+  }
+  return { load: load, info: info, sync: sync, clear: clear, saved: saved, text: text, put: put,
+           get: function(p){ return idx.get(p); }, all: function(){ return idx; }, state: function(){ return meta; } };
+}
+
+/* ======================================================================
+   What the two pages share on this app (the tab bar and moving between
+   them), and what the Observatory needs to run here: its folder is served
+   from the saved copy, and its phone layout.
+   ====================================================================== */
+function appPages(core, cfg, store, api){
+  'use strict';
+  var isObs = cfg.app === 'obs', el = api.el, phone = window.matchMedia('(max-width: 600px)');
+  function remember(){ try{ localStorage.setItem(cfg.lastKey, JSON.stringify({ app: cfg.app, hash: isObs ? location.hash : '', at: Date.now() })); }catch(e){} }
+  try{ sessionStorage.setItem('enum-open', '1'); }catch(e){}
+  document.addEventListener('visibilitychange', function(){ if(document.hidden) remember(); });
+  window.addEventListener('pagehide', remember);
+
+  // ---------- moving between the two pages ----------
+  function keepLook(){   // light or dark carries over
+    var t = document.documentElement.getAttribute('data-theme');
+    try{
+      if(isObs){ if(t) localStorage.setItem(cfg.boardThemeKey, t); else localStorage.removeItem(cfg.boardThemeKey); }
+      else if(t) localStorage.setItem("obs-theme", JSON.stringify(t)); else localStorage.removeItem("obs-theme");
+    }catch(e){}
+  }
+  var leaving = false;
+  async function go(app, hash){
+    if(leaving) return;
+    if(!isObs && api.hasUnsaved()){
+      leaving = true; api.showPtr('Saving your last change…');
+      var sv = document.getElementById('saveBtn'); if(sv && !sv.disabled) sv.click();
+      for(var i = 0; i < 40 && api.hasUnsaved(); i++) await new Promise(function(r){ setTimeout(r, 200); });
+      leaving = false;
+      if(api.hasUnsaved()){ api.showPtr('Your last change has not saved yet. Stay here and tap Save.', 4500); return; }
+    }
+    keepLook();
+    location.assign((app === 'obs' ? './?v=obs' : './') + (hash || ''));
+  }
+  window.cvObservatory = function(hash){ go('obs', hash || '#home'); };   // used by the board's own links
+
+  // ---------- tab bar ----------
+  var ICON = {
+    home: 'M4 11.2 12 4.5l8 6.7M6 9.8V19h4.4v-5h3.2v5H18V9.8',
+    map: 'M7.6 7.4l3.1 3.3M13.6 11.1l3.2-3.4M12.4 14.2l.9 2.8M10 13.4l-3 1.9M7.9 6A2 2 0 1 1 3.9 6a2 2 0 0 1 4 0ZM20.3 6.2a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM7.2 16.4a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM15.8 18.8a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+    wiki: 'M12 6.6C10.2 5.3 7.6 4.8 4 5v13c3.600-.2 6.200.3 8 1.600 1.800-1.300 4.400-1.800 8-1.600V5c-3.600-.2-6.200.3-8 1.600Zm0 0v13',
+    find: 'M15.6 15.600 20 20M17.500 11a6.500 6.500 0 1 1-13 0 6.500 6.500 0 0 1 13 0Z',
+    tasks: 'M4 6.500l1.500 1.500L8.200 5M4 12.300l1.500 1.500 2.700-3M4 18.100l1.500 1.500 2.700-3M11.500 6.700H20M11.500 12.500H20M11.500 18.300H20'
+  };
+  var TABS = [['home', 'Home'], ['map', 'Graph'], ['wiki', 'Wiki'], ['find', 'Search'], ['tasks', 'Tasks']], bar;
+  var TAB_CSS = '#cv-tabs{display:none;}@media (max-width: 600px){' +
+    '#cv-tabs{position:fixed;left:0;right:0;bottom:0;z-index:150;display:flex;padding:5px 6px calc(3px + max(6px, env(safe-area-inset-bottom) - 8px));background:color-mix(in srgb, var(--bg) 93%, transparent);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);border-top:.5px solid var(--border, var(--line));}' +
+    '#cv-tabs button{flex:1 1 0;min-width:0;min-height:48px;margin:0;padding:3px 0;border:0;background:none;box-shadow:none;border-radius:10px;color:var(--muted, var(--mute));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:600 11px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}' +
+    '#cv-tabs svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}' +
+    '#cv-tabs [aria-current]{color:var(--amber);}' +
+    '.main{padding-bottom:calc(96px + env(safe-area-inset-bottom)) !important;}' +
+    '.toast{bottom:calc(76px + env(safe-area-inset-bottom)) !important;}' +
+  '}@media print{#cv-tabs{display:none !important;}}';
+  function current(){ if(!isObs) return 'tasks'; var a = location.hash.slice(1).split('/')[0] || 'home'; return a === 'doc' ? 'home' : a; }
+  function paintTabs(){ if(bar) [].forEach.call(bar.children, function(b){ if(b.dataset.tab === current()) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }); }
+  function press(tab){
+    if(tab === 'tasks'){ if(isObs) go('tasks'); else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if(!isObs){ go('obs', tab === 'find' ? '#home?find' : '#' + tab); return; }
+    if(tab === 'find'){ var f = document.getElementById('findBtn'); if(f) f.click(); return; }
+    if(location.hash === '#' + tab || (tab === 'home' && !location.hash)) window.scrollTo({ top: 0, behavior: 'smooth' });
+    else location.hash = tab;
+  }
+  function mountTabs(){
+    var st = el('style'); st.id = 'cv-tabs-css'; st.textContent = TAB_CSS; document.head.appendChild(st);
+    bar = el('nav'); bar.id = 'cv-tabs'; bar.setAttribute('aria-label', 'Pages');
+    TABS.forEach(function(t){
+      var b = el('button'); b.type = 'button'; b.dataset.tab = t[0];
+      b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[t[0]] + '"/></svg><span>' + t[1] + '</span>';
+      b.onclick = function(){ press(t[0]); };
+      bar.appendChild(b);
+    });
+    document.body.appendChild(bar); paintTabs();
+    window.addEventListener('hashchange', paintTabs);
+  }
+
+  // ---------- the board ----------
+  function mountBoard(){
+    mountTabs();
+    var b = document.getElementById('obsBtn');       // the board's own button, for wider screens (the tab bar does this on a phone)
+    if(b){ var s = el('style'); s.textContent = '@media (max-width: 600px){#obsBtn{display:none !important;}}'; document.head.appendChild(s);
+      b.textContent = 'Observatory'; b.title = 'Go to the Observatory'; b.style.display = ''; b.onclick = function(){ go('obs', '#home'); }; }
+  }
+  if(!isObs) return { mount: mountBoard, go: go };
+
+  // ---------- the Observatory's folder ----------
+  var ready = store.load().then(function(m){ return m && m.complete ? null : store.sync(); });
+  function VaultFile(p){ var r = store.get(p); this.p = p; this.name = p.split('/').pop(); this.size = r.size; this.lastModified = r.mod; this.type = ''; }
+  VaultFile.prototype.text = function(){ return store.text(this.p); };
+  function inside(path){ return path.length > cfg.rootPath.length ? path.slice(cfg.rootPath.length + 1) + '/' : ''; }
+  var Dir = api.Dir, File_ = api.FileHandle;
+  Dir.prototype.entries = async function*(){
+    await ready;
+    var pre = inside(this.path), dirs = new Set(), out = [], base = this.path + '/';
+    store.all().forEach(function(r, p){
+      if(p.indexOf(pre) !== 0) return;
+      var rest = p.slice(pre.length), at = rest.indexOf('/');
+      if(at < 0){ var h = new File_(base + rest); h.getFile = async function(){ return new VaultFile(p); }; out.push([rest, h]); }
+      else if(!dirs.has(rest.slice(0, at))){ dirs.add(rest.slice(0, at)); out.push([rest.slice(0, at), new Dir(base + rest.slice(0, at))]); }
+    });
+    yield* out;
+  };
+  Dir.prototype.getDirectoryHandle = async function(name, opts){
+    await ready;
+    var pre = inside(this.path) + name + '/', hit = !!(opts && opts.create);
+    if(!hit) store.all().forEach(function(r, p){ if(p.indexOf(pre) === 0) hit = true; });
+    if(!hit) throw api.domErr('NotFoundError', name + ' is not in the vault.');
+    return new Dir(this.path + '/' + name);
+  };
+
+  // ---------- keeping it current ----------
+  var line = '', lineT = 0;
+  function clock(t){ return new Date(t).toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' }).replace(/\./g, ''); }
+  function when(t){ var d = new Date(t), n = new Date(); return (d.toDateString() === n.toDateString() ? '' : d.toLocaleDateString('en-CA', { day: 'numeric', month: 'short' }) + ', ') + clock(t); }
+  function sub(text, hold){ if(api.mode() === 'read' && !/^Read-only/.test(text)) text = 'Read-only. ' + text; if(hold){ clearTimeout(lineT); lineT = setTimeout(function(){ sub(line); }, hold); } else line = text; var s = document.getElementById('cv-sub'); if(s) s.textContent = text; }
+  async function refresh(manual){
+    await ready;
+    if(manual) api.showPtr('Checking Dropbox…');
+    try{
+      var had = store.get('vault-home.html'), rev = had && had.rev, ch = await store.sync();
+      sub('Up to date at ' + clock(Date.now()));
+      var now = store.get('vault-home.html');
+      if(manual && now && now.rev !== rev){ api.showPtr('The Observatory was updated, reopening…'); setTimeout(function(){ location.reload(); }, 400); return; }
+      if(ch.length) document.dispatchEvent(new Event('visibilitychange'));   // the page compares its folder and redraws what changed
+      if(manual) api.showPtr(ch.length ? 'Updated from Dropbox ✓' : 'Up to date ✓', 1400);
+    }catch(e){
+      api.note('Sync: ' + e.message);
+      if(e.dbxAuth) api.offerReconnect();
+      var m = store.state();
+      sub((navigator.onLine === false || !e.status ? 'Offline' : 'Dropbox did not answer') + (m ? '. Copy from ' + when(m.at) : ''));
+      if(manual) api.showPtr('Could not reach Dropbox', 2500);
+    }
+  }
+
+  // ---------- links that would leave the page ----------
+  document.addEventListener('click', function(e){
+    var a = e.target.closest && e.target.closest('a[href]'); if(!a) return;
+    var h = a.getAttribute('href');
+    if(/^tasks-dashboard\.html/.test(h)){ e.preventDefault(); e.stopPropagation(); go('tasks', h.replace(/^[^#]*/, '')); }
+    else if(!/^(#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(h)){         // a file in the vault: Dropbox opens it, never this site
+      e.preventDefault(); e.stopPropagation();
+      var p = decodeURIComponent(h.replace(/[?#].*$/, '')).replace(/^cv\//, ''), at = p.lastIndexOf('/');
+      window.open('https://www.dropbox.com/home' + encodeURI(cfg.rootPath + (at < 0 ? '' : '/' + p.slice(0, at))) + '?preview=' + encodeURIComponent(p.slice(at + 1)), '_blank', 'noopener');
+    }
+  }, true);
+
+  // ---------- phone layout ----------
+  var OBS_CSS = '.gatesky .gate:not(:has(p[style*="F2C14E"])){visibility:hidden;}#cv-top,#cv-undo,#cv-back{display:none;}@media (min-width: 601px){#cv-cancel{display:none;}}@media (max-width: 600px){' +
+    ':root{--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;--disp:ui-serif,"New York",Georgia,serif;}' +
+    'body{-webkit-tap-highlight-color:transparent;padding-bottom:calc(64px + env(safe-area-inset-bottom));}' +
+    'button,a,summary{touch-action:manipulation;}input,textarea,select{font-size:16px !important;}' +
+    /* top: a title with one status line, and three buttons */
+    '.bar{flex-wrap:nowrap !important;background:color-mix(in srgb, var(--bg) 88%, transparent) !important;-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);color:var(--ink) !important;gap:8px !important;padding:calc(6px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 8px max(16px,env(safe-area-inset-left)) !important;}' +
+    '.bar nav,.bar .gap,.bar .brand,#findBtn,#tools{display:none !important;}' +
+    '#cv-top{display:block;flex:1 1 0;min-width:0;}#cv-title{font:700 25px/1.15 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}#cv-sub{font:500 12px/1.3 var(--sans);color:var(--mute);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+    '.bar #askTop,.bar button{color:var(--ink) !important;background:var(--panel) !important;border:.5px solid var(--line) !important;border-radius:11px !important;min-height:38px !important;padding:6px 12px !important;font:600 14px var(--sans) !important;flex:0 0 auto;}' +
+    '.bar #cv-back:not([hidden]){display:inline-flex;align-items:center;justify-content:center;width:38px;padding:0 !important;}#cv-undo:not([hidden]){display:inline-flex !important;align-items:center;justify-content:center;width:38px;padding:0 !important;font-size:20px !important;}' +
+    '#cv-back svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;}' +
+    /* home */
+    '.hero{min-height:min(52vh,430px) !important;}.hero .say{padding:18px 16px !important;}.hero h1{font-size:32px !important;}' +
+    '.wrap{padding:16px 12px 28px !important;gap:16px !important;}.cols{gap:16px !important;}.card{padding:18px 16px !important;border-radius:16px !important;}' +
+    '.wiki{padding:12px 12px 28px !important;gap:16px !important;}.art{padding:20px 16px !important;border-radius:16px !important;}' +
+    '.md .tw{-webkit-overflow-scrolling:touch;}' +
+    /* graph: fills the space between the title and the tab bar */
+    '.sky.tall{position:fixed !important;left:0;right:0;top:var(--cv-top,96px);bottom:calc(56px + max(6px, env(safe-area-inset-bottom) - 8px));height:auto !important;}' +
+    '.sky.tall .modes{top:12px !important;left:12px !important;right:12px;}.sky.tall .modes button{min-height:36px;padding:5px 11px;font-size:13.5px;border-radius:18px;}' +
+    '.sky.tall .modes [data-z="1.4"],.sky.tall .modes [data-z=".7"]{display:none;}' +
+    '.sky.tall .key{left:16px !important;right:16px;bottom:12px !important;font-size:12.5px !important;}' +
+    '.sky.tall:has(.star:not([hidden])) .key{visibility:hidden;}' +
+    '.star{left:12px !important;right:12px !important;bottom:12px !important;width:auto !important;z-index:3;}' +
+    /* search opens at the top, clear of the keyboard */
+    'dialog.find{margin:calc(8px + env(safe-area-inset-top)) auto auto !important;width:calc(100vw - 16px) !important;max-height:none !important;}.find ul{max-height:min(46dvh,420px) !important;}' +
+    '#cv-cancel{float:right;border:0;background:none;color:var(--amber);font:600 16px var(--sans);min-height:56px;padding:0 16px;}.find input{width:calc(100% - 92px) !important;border-bottom:0 !important;}.find ul{clear:both;border-top:1px solid var(--line);}' +
+    '.card[hidden]{display:none !important;}' +
+    '.toast{width:max-content;max-width:calc(100vw - 24px);}' +
+    '.desk{padding:12px 12px 28px !important;}.desk textarea{min-height:38dvh !important;}' +
+  '}';
+  var TITLES = { home: 'Observatory', map: 'Graph', wiki: 'Wiki', write: 'Write', doc: 'File' };
+  function paintTop(){
+    var a = (location.hash.slice(1).split('?')[0] || 'home').split('/'), deep = a.length > 1 && a[0] !== 'home' && a[0] !== 'write';
+    document.getElementById('cv-title').textContent = TITLES[a[0]] || 'Observatory';
+    document.getElementById('cv-back').hidden = !(deep || a[0] === 'write');
+    var b = document.querySelector('.bar'); document.documentElement.style.setProperty('--cv-top', b.offsetHeight + 'px');
+  }
+  function wantsFind(){   // Search pressed on the board: open it once the vault is in
+    if(!/\?find$/.test(location.hash)) return;
+    history.replaceState(null, '', location.pathname + location.search + '#home');
+    var n = 0, t = setInterval(function(){ if(document.querySelector('.hero') || ++n > 80){ clearInterval(t); var f = document.getElementById('findBtn'); if(f) f.click(); } }, 100);
+  }
+  function mountObs(){
+    var st = el('style'); st.id = 'cv-obs-css'; st.textContent = OBS_CSS; document.head.appendChild(st);
+    var b = document.querySelector('.bar'); if(!b) return;
+    var back = el('button'); back.id = 'cv-back'; back.type = 'button'; back.setAttribute('aria-label', 'Back'); back.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500 8 12l6.500 6.500"/></svg>';
+    var from = history.length; back.onclick = function(){ if(history.length > from) history.back(); else location.hash = current() === 'wiki' ? 'wiki' : 'home'; };
+    var top = el('div'); top.id = 'cv-top'; var t = el('div'); t.id = 'cv-title'; var s = el('div', '', line || 'Opening…'); s.id = 'cv-sub'; top.appendChild(t); top.appendChild(s);
+    var undo = el('button', '', '↶'); undo.id = 'cv-undo'; undo.setAttribute('aria-label', 'Undo'); undo.title = 'Undo'; undo.type = 'button'; undo.hidden = true;
+    b.insertBefore(top, b.firstChild); b.insertBefore(back, b.firstChild); b.insertBefore(undo, document.getElementById('askTop'));
+    var u = document.getElementById('undoB');
+    if(u){ undo.onclick = function(){ u.click(); }; new MutationObserver(function(){ undo.hidden = u.disabled; }).observe(u, { attributes: true, attributeFilter: ['disabled'] }); undo.hidden = u.disabled; }
+    var ask = document.getElementById('askTop'); if(ask) ask.textContent = phone.matches ? 'Ask Claude' : ask.textContent;
+    var again = document.getElementById('again'), forget = document.getElementById('forget');   // wider screens show the page's own tools
+    if(forget) forget.style.display = 'none';
+    if(again){ again.textContent = 'Check Dropbox'; again.onclick = function(){ refresh(true); }; }
+    var stat = document.getElementById('stat');
+    if(stat) new MutationObserver(function(){ if(/^(saving|not saved)/.test(stat.textContent)) sub(stat.textContent === 'saving…' ? 'Saving…' : 'Not saved', 6000); else if(/^saved/.test(stat.textContent)) sub('Saved to Dropbox ✓', 4000); }).observe(stat, { childList: true, characterData: true, subtree: true });
+    var fd = document.getElementById('find');      // no Esc key on a phone: Cancel, or tap outside
+    if(fd){ var x = el('button', '', 'Cancel'); x.id = 'cv-cancel'; x.type = 'button'; x.onclick = function(){ fd.close(); }; fd.insertBefore(x, fd.firstChild); fd.addEventListener('click', function(e){ if(e.target === fd) fd.close(); }); }
+    var view = document.getElementById('view'), tidy = function(){   // words that are only true on the computer
+      [].forEach.call(view.querySelectorAll('[data-do=open]'), function(n){ var c = n.closest('.card'); if(c) c.hidden = true; });
+      var f = view.querySelector('.wrap > p.small:last-child'); if(f && /from your disk/.test(f.textContent)) f.textContent = 'Read from the copy on this device, kept in step with Dropbox. Nothing else leaves it unless you use Ask Claude, which sends the page name or the task\'s wording.';
+    };
+    new MutationObserver(tidy).observe(view, { childList: true }); tidy();
+    mountTabs(); paintTop(); wantsFind();
+    window.addEventListener('hashchange', paintTop); window.addEventListener('resize', paintTop);
+    ready.then(function(){ var m = store.state(); if(m) sub('Copy from ' + when(m.at)); return refresh(false); }).catch(function(e){ api.note('Opening: ' + e.message); sub('Could not open the vault'); if(e.dbxAuth) api.offerReconnect(); });
+    setInterval(function(){ if(!document.hidden) refresh(false); }, cfg.obsRefreshMs || 30000);
+    document.addEventListener('visibilitychange', function(e){ if(e.isTrusted && !document.hidden) refresh(false); });
+    window.addEventListener('online', function(){ refresh(false); });
+  }
+  return { mount: mountObs, go: go, refresh: refresh };
+}
+
+/* ======================================================================
    This page: sign-in, then load the dashboard from Dropbox and hand over.
    ====================================================================== */
 var CFG = {
@@ -777,6 +1192,10 @@ var CFG = {
   storageKey: 'enumerated-dbx-v1',
   dashCacheKey: 'enumerated-dash-cache-v1',
   pkceKey: 'enumerated-pkce-v1',
+  vaultDb: 'enumerated-vault-v1',               // the Observatory's saved copy
+  lastKey: 'enumerated-last-v1',
+  boardThemeKey: 'ui-theme',
+  app: 'tasks',                                 // or 'obs', from ?v=obs
   tokenUrl: 'https://api.dropboxapi.com/oauth2/token',
   authorizeUrl: 'https://www.dropbox.com/oauth2/authorize',
   rootPath: ''      // the Dropbox folder, entered at setup and kept on the device
@@ -798,7 +1217,21 @@ function setRoot(r){
   CFG.knownFiles = [CFG.tasksPath, CFG.archivePath];
 }
 var core = dbxCore(CFG);
+CFG.app = /[?&]v=obs\b/.test(location.search) ? 'obs' : 'tasks';
+// iOS closes an app that has been in the background for a while and starts it again from its
+// first page. If that happens within half an hour, go back to the Observatory page it was on.
+(function(){
+  try{
+    if(sessionStorage.getItem('enum-open') || CFG.app === 'obs' || location.hash) return;
+    sessionStorage.setItem('enum-open', '1');
+    var last = JSON.parse(localStorage.getItem(CFG.lastKey));
+    if(last && last.app === 'obs' && Date.now() - last.at < 18e5){ CFG.app = 'obs'; history.replaceState(null, '', './?v=obs' + (last.hash || '')); }
+  }catch(e){}
+})();
+if(CFG.app === 'obs') document.documentElement.setAttribute('data-app', 'obs');
+if('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(function(){});
 setRoot(core.load().root || '');
+var store = vaultStore(core, CFG);
 var $ = function(id){ return document.getElementById(id); };
 function show(id){ ['loading', 'setup'].forEach(function(x){ $(x).classList.toggle('hidden', x !== id); }); }
 
@@ -949,7 +1382,7 @@ function handOver(html){
     "base-uri 'none'",
     "form-action 'none'"
   ].join('; ');
-  var adapter = '(function(){var cfg=' + JSON.stringify(CFG) + ';var core=(' + dbxCore.toString() + ')(cfg);(' + shimMain.toString() + ')(core,cfg);})();';
+  var adapter = '(function(){var cfg=' + JSON.stringify(CFG) + ';var core=(' + dbxCore.toString() + ')(cfg);var store=(' + vaultStore.toString() + ')(core,cfg);(' + shimMain.toString() + ')(core,cfg,store,' + appPages.toString() + ');})();';
   adapter = adapter.replace(/<\/(script)/gi, '<\\/$1');
   var head =
     '<meta http-equiv="Content-Security-Policy" content="' + csp + '">' +
@@ -963,34 +1396,77 @@ function handOver(html){
     '<script nonce="' + nonce + '">' + adapter + '<\/script>';
   var out = html.replace(/<script(?![^>]*\bnonce=)/gi, '<script nonce="' + nonce + '"');
   out = /<head[^>]*>/i.test(out) ? out.replace(/<head[^>]*>/i, function(m){ return m + head; }) : head + out;
+  if(CFG.app === 'obs'){
+    // Use the full screen, and the phone's own typefaces, so nothing waits on a font download.
+    out = out.replace(/<meta name="viewport"[^>]*>/i, '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#EEF3EE" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0F1613" media="(prefers-color-scheme: dark)">');
+    if(innerWidth <= 600) out = out.replace(/<link[^>]+fonts\.googleapis\.com[^>]*>/i, '');
+  }
   document.open();
   document.write(out);
   document.close();
 }
 
+// The Observatory: open from the saved copy at once and catch up afterwards, or save it now.
+function seedObservatory(html){
+  var name = (/indexedDB\.open\('([^']+)',\s*1\)/.exec(html) || [])[1];
+  if(!name) return Promise.resolve();
+  return new Promise(function(resolve){
+    var r; try{ r = indexedDB.open(name, 1); }catch(e){ resolve(); return; }
+    r.onupgradeneeded = function(){ r.result.createObjectStore('h'); };
+    r.onerror = r.onblocked = function(){ resolve(); };
+    r.onsuccess = function(){
+      var db = r.result, t;
+      try{ t = db.transaction('h', 'readwrite'); t.objectStore('h').put({ kind: 'directory', name: CFG.rootPath.split('/').pop(), path: CFG.rootPath, __dbxShim: 1 }, 'root'); t.oncomplete = t.onerror = t.onabort = function(){ db.close(); resolve(); }; }
+      catch(e){ db.close(); resolve(); }
+    };
+  });
+}
+async function openObservatory(){
+  var m = await store.load();
+  if(!m || !m.complete || !store.get('vault-home.html')){
+    $('loadingText').textContent = 'Saving your vault on this device. This happens once.';
+    $('progress').classList.remove('hidden');
+    await store.sync(function(done, total, bytes){
+      $('progressBar').style.width = Math.round(done / total * 100) + '%';
+      $('progressText').textContent = done + ' of ' + total + ' files, ' + (bytes / 1e6).toFixed(1) + ' MB in all';
+    });
+  }
+  var page = store.get('vault-home.html');
+  if(!page) throw new Error(CFG.rootPath + '/vault-home.html was not found in Dropbox.');
+  await seedObservatory(page.text);
+  handOver(page.text);
+}
+
 async function boot(){
   show('loading');
-  $('loadingText').textContent = 'Loading your board from Dropbox…';
+  var obs = CFG.app === 'obs';
+  $('loadingText').textContent = obs ? 'Opening the Observatory…' : 'Loading your board from Dropbox…';
+  $('progress').classList.add('hidden');
   $('loadError').classList.add('hidden');
   $('loadActions').classList.add('hidden');
   var s = core.load();
   if(!s.refreshToken){ showSetup(); return; }
   if(!s.root){ showSetup('Enter the Dropbox folder that holds the board, then connect again.'); return; }
   setRoot(s.root);
+  $('otherBtn').textContent = obs ? 'Open tasks' : 'Open the Observatory (saved copy)';
+  $('otherBtn').classList.toggle('hidden', !obs && !(await store.info()));
   try{
+    if(obs){ await openObservatory(); return; }
     var html = await dashboardHtml();
     await seedHandles(html);
     handOver(html);
   }catch(e){
     if(e.dbxAuth){ showSetup('Dropbox needs approving again. ' + e.message); return; }
-    $('loadingText').textContent = 'The board could not load.';
+    $('loadingText').textContent = obs ? 'The Observatory could not load.' : 'The board could not load.';
+    $('progress').classList.add('hidden');
     $('loadError').textContent = e.message;
     $('loadError').classList.remove('hidden');
     $('loadActions').classList.remove('hidden');
   }
 }
 $('retryBtn').onclick = boot;
-$('resetBtn').onclick = async function(){ await core.signOut(); showSetup(); };
+$('otherBtn').onclick = function(){ location.assign(CFG.app === 'obs' ? './' : './?v=obs'); };
+$('resetBtn').onclick = async function(){ await store.clear(); await core.signOut(); showSetup(); };
 
 boot();
 </script>
