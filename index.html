@@ -19,7 +19,7 @@
 /* Mobile shell. Signs in to Dropbox once, then loads the board's own HTML from
    the chosen Dropbox folder and runs it with a small adapter, so Open and Save
    talk to Dropbox instead of the Files app. The file in Dropbox stays the only
-   copy of the board. With ?v=obs it opens the Observatory (vault-home.html) the
+   copy of the board. With ?v=obs it opens the Dashboard (vault-home.html) the
    same way, from a copy of the vault kept on the device. No paths or keys are stored in this page; they are
    entered on the device and kept there. */
 :root{
@@ -77,8 +77,7 @@ button:disabled, a.btn[aria-disabled=true]{ opacity:0.45; cursor:not-allowed; }
 @media (prefers-reduced-motion: reduce){ .spinner{ animation:none; } }
 .track{ max-width:260px; height:6px; margin:16px auto 8px; border-radius:3px; background:var(--border); overflow:hidden; }
 .track i{ display:block; height:100%; width:0; background:var(--amber); transition:width .2s; }
-[data-app=obs] .brand .sub, [data-app=obs] .brand h1{ font-size:0; }
-[data-app=obs] .brand h1::after{ content:'Observatory'; font-size:24px; }
+[data-app=obs] .brand .sub{ font-size:0; }
 [data-app=obs] .brand .sub::after{ content:'Your vault, straight from Dropbox'; font-size:13px; }
 .hidden{ display:none !important; }
 code{ font-family:var(--mono); font-size:12px; background:var(--well); padding:1px 5px; border-radius:4px; }
@@ -336,7 +335,7 @@ function shimMain(core, cfg, store, appPages){
       }
       cache[key] = { rev: res.rev, blob: blob, lastModified: Date.parse(res.server_modified) || Date.now() };
       flashPill('saved');
-      // Keep the Observatory's saved copy in step, so it doesn't open on the old version.
+      // Keep the Dashboard's saved copy in step, so it doesn't open on the old version.
       try{ await store.saved(this.path.slice(cfg.rootPath.length + 1), { rev: res.rev, size: res.size, mod: Date.parse(res.client_modified || res.server_modified) || Date.now(), text: await blob.text() }); }catch(e){}
     }catch(e){
       note('Save: ' + e.message);
@@ -483,7 +482,7 @@ function shimMain(core, cfg, store, appPages){
     sheet = el('div', 'position:fixed;inset:0;z-index:400;background:rgba(0,0,0,0.35);display:flex;align-items:flex-end;justify-content:center;');
     sheet.onclick = function(e){ if(e.target === sheet) closeSheet(); };
     var card = el('div', 'width:100%;max-width:480px;max-height:88vh;overflow:auto;background:var(--panel-2,var(--panel,#fff));color:var(--text,var(--ink,#16241F));border-radius:14px 14px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom));font:14px/1.45 var(--sans,-apple-system,sans-serif);box-shadow:0 -8px 24px rgba(0,0,0,0.2);');
-    card.appendChild(el('div', 'font-family:var(--sans,sans-serif);font-weight:700;font-size:18px;margin-bottom:4px;', obs ? 'Observatory' : 'Board'));
+    card.appendChild(el('div', 'font-family:var(--sans,sans-serif);font-weight:700;font-size:18px;margin-bottom:4px;', obs ? 'Dashboard' : 'Tasks'));
     // Display settings live here on a phone, where the header keeps only the essentials.
     function byId(a, b){ return document.getElementById(obs ? b : a); }
     var fd = byId('fontDown', 'szD'), fu = byId('fontUp', 'szU'), fl = byId('fontLevel', 'szV'), tb = byId('themeBtn', 'theme');
@@ -528,7 +527,7 @@ function shimMain(core, cfg, store, appPages){
     });
     btn(obs ? 'Check Dropbox now' : 'Reload board from Dropbox', false, obs ? function(){ closeSheet(); refreshNow(true); } : reloadBoard);
     if(obs) btn('Clear the saved copy', false, async function(){
-      if(!confirm('Clear the copy of the vault kept on this device? Your files in Dropbox are not touched. It downloads again the next time you open the Observatory.')) return;
+      if(!confirm('Clear the copy of the vault kept on this device? Your files in Dropbox are not touched. It downloads again the next time you open the Dashboard.')) return;
       await store.clear(); pages.go('tasks');
     });
     btn('Disconnect Dropbox on this phone', false, async function(){
@@ -798,11 +797,11 @@ function shimMain(core, cfg, store, appPages){
 }
 
 /* ======================================================================
-   The saved copy of the vault, for the Observatory. Kept in this device's
+   The saved copy of the vault, for the Dashboard. Kept in this device's
    own storage (IndexedDB). The first sync downloads every page once; after
    that Dropbox is asked only "what changed since last time", and only those
    files are downloaded. Self-contained, like dbxCore, because it is also
-   injected into the Observatory.
+   injected into the Dashboard.
    ====================================================================== */
 function vaultStore(core, cfg){
   'use strict';
@@ -810,7 +809,7 @@ function vaultStore(core, cfg){
   var meta = null, dbp = null, gen = {}, syncing = null;
   var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|vault-home\.html)$/;
   function keep(p){ return TOP.test(p) || (KEEP.test(p) && !/(^|\/)(__pycache__|node_modules|\.[^\/]+)\//.test(p)); }
-  // The text the Observatory reads as it opens. Everything else is fetched when it is opened.
+  // The text the Dashboard reads as it opens. Everything else is fetched when it is opened.
   function wantText(p, size){
     return size < 2e6 && (TOP.test(p) || /^(wiki|playbooks|spaced_repetition|output\/articles)\/.*\.(md|json)$/.test(p) || /^projects\/([^\/]+\/)?README\.md$/.test(p));
   }
@@ -965,7 +964,7 @@ function vaultStore(core, cfg){
 
 /* ======================================================================
    What the two pages share on this app (the tab bar and moving between
-   them), and what the Observatory needs to run here: its folder is served
+   them), and what the Dashboard needs to run here: its folder is served
    from the saved copy, and its phone layout.
    ====================================================================== */
 function appPages(core, cfg, store, api){
@@ -1007,7 +1006,7 @@ function appPages(core, cfg, store, api){
     find: 'M15.6 15.600 20 20M17.500 11a6.500 6.500 0 1 1-13 0 6.500 6.500 0 0 1 13 0Z',
     tasks: 'M4 6.500l1.500 1.500L8.200 5M4 12.300l1.500 1.500 2.700-3M4 18.100l1.500 1.500 2.700-3M11.500 6.700H20M11.500 12.500H20M11.500 18.300H20'
   };
-  var TABS = [['home', 'Home'], ['map', 'Graph'], ['wiki', 'Wiki'], ['find', 'Search'], ['tasks', 'Tasks']], bar;
+  var TABS = [['home', 'Dashboard'], ['map', 'Graph'], ['wiki', 'Wiki'], ['find', 'Search'], ['tasks', 'Tasks']], bar;
   var TAB_CSS = '#cv-tabs{display:none;}@media (max-width: 600px){' +
     '#cv-tabs{position:fixed;left:0;right:0;bottom:0;z-index:150;display:flex;padding:5px 6px calc(3px + max(6px, env(safe-area-inset-bottom) - 8px));background:color-mix(in srgb, var(--bg) 93%, transparent);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);border-top:.5px solid var(--border, var(--line));}' +
     '#cv-tabs button{flex:1 1 0;min-width:0;min-height:48px;margin:0;padding:3px 0;border:0;background:none;box-shadow:none;border-radius:10px;color:var(--muted, var(--mute));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:600 11px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}' +
@@ -1043,11 +1042,11 @@ function appPages(core, cfg, store, api){
     mountTabs();
     var b = document.getElementById('obsBtn');       // the board's own button, for wider screens (the tab bar does this on a phone)
     if(b){ var s = el('style'); s.textContent = '@media (max-width: 600px){#obsBtn{display:none !important;}}'; document.head.appendChild(s);
-      b.textContent = 'Observatory'; b.title = 'Go to the Observatory'; b.style.display = ''; b.onclick = function(){ go('obs', '#home'); }; }
+      b.textContent = 'Dashboard'; b.title = 'Go to the Dashboard'; b.style.display = ''; b.onclick = function(){ go('obs', '#home'); }; }
   }
   if(!isObs) return { mount: mountBoard, go: go };
 
-  // ---------- the Observatory's folder ----------
+  // ---------- the Dashboard's folder ----------
   var ready = store.load().then(function(m){ return m && m.complete ? null : store.sync(); });
   function VaultFile(p){ var r = store.get(p); this.p = p; this.name = p.split('/').pop(); this.size = r.size; this.lastModified = r.mod; this.type = ''; }
   VaultFile.prototype.text = function(){ return store.text(this.p); };
@@ -1084,7 +1083,7 @@ function appPages(core, cfg, store, api){
       var had = store.get('vault-home.html'), rev = had && had.rev, ch = await store.sync();
       sub('Up to date at ' + clock(Date.now()));
       var now = store.get('vault-home.html');
-      if(manual && now && now.rev !== rev){ api.showPtr('The Observatory was updated, reopening…'); setTimeout(function(){ location.reload(); }, 400); return; }
+      if(manual && now && now.rev !== rev){ api.showPtr('The Dashboard was updated, reopening…'); setTimeout(function(){ location.reload(); }, 400); return; }
       if(ch.length) document.dispatchEvent(new Event('visibilitychange'));   // the page compares its folder and redraws what changed
       if(manual) api.showPtr(ch.length ? 'Updated from Dropbox ✓' : 'Up to date ✓', 1400);
     }catch(e){
@@ -1139,10 +1138,10 @@ function appPages(core, cfg, store, api){
     '.toast{width:max-content;max-width:calc(100vw - 24px);}' +
     '.desk{padding:12px 12px 28px !important;}.desk textarea{min-height:38dvh !important;}' +
   '}';
-  var TITLES = { home: 'Observatory', map: 'Graph', wiki: 'Wiki', write: 'Write', doc: 'File' };
+  var TITLES = { home: 'Enumerated', map: 'Graph', wiki: 'Wiki', write: 'Write', doc: 'File' };
   function paintTop(){
     var a = (location.hash.slice(1).split('?')[0] || 'home').split('/'), deep = a.length > 1 && a[0] !== 'home' && a[0] !== 'write';
-    document.getElementById('cv-title').textContent = TITLES[a[0]] || 'Observatory';
+    document.getElementById('cv-title').textContent = TITLES[a[0]] || 'Enumerated';
     document.getElementById('cv-back').hidden = !(deep || a[0] === 'write');
     var b = document.querySelector('.bar'); document.documentElement.style.setProperty('--cv-top', b.offsetHeight + 'px');
   }
@@ -1157,6 +1156,13 @@ function appPages(core, cfg, store, api){
     var back = el('button'); back.id = 'cv-back'; back.type = 'button'; back.setAttribute('aria-label', 'Back'); back.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500 8 12l6.500 6.500"/></svg>';
     var from = history.length; back.onclick = function(){ if(history.length > from) history.back(); else location.hash = current() === 'wiki' ? 'wiki' : 'home'; };
     var top = el('div'); top.id = 'cv-top'; var t = el('div'); t.id = 'cv-title'; var s = el('div', '', line || 'Opening…'); s.id = 'cv-sub'; top.appendChild(t); top.appendChild(s);
+    var card = document.querySelector('.brand .nmD');      // tap the name for what it means
+    if(card){
+      card = card.cloneNode(true); card.removeAttribute('id'); card.style.cssText = 'position:fixed;left:16px;right:auto;top:calc(var(--cv-top,96px) + 4px);'; document.body.appendChild(card);
+      t.addEventListener('click', function(e){ if(t.textContent !== 'Enumerated') return; e.stopPropagation(); card.classList.toggle('on'); });
+      document.addEventListener('click', function(){ card.classList.remove('on'); });
+      window.addEventListener('scroll', function(){ card.classList.remove('on'); }, { passive: true });
+    }
     var undo = el('button', '', '↶'); undo.id = 'cv-undo'; undo.setAttribute('aria-label', 'Undo'); undo.title = 'Undo'; undo.type = 'button'; undo.hidden = true;
     b.insertBefore(top, b.firstChild); b.insertBefore(back, b.firstChild); b.insertBefore(undo, document.getElementById('askTop'));
     var u = document.getElementById('undoB');
@@ -1192,7 +1198,7 @@ var CFG = {
   storageKey: 'enumerated-dbx-v1',
   dashCacheKey: 'enumerated-dash-cache-v1',
   pkceKey: 'enumerated-pkce-v1',
-  vaultDb: 'enumerated-vault-v1',               // the Observatory's saved copy
+  vaultDb: 'enumerated-vault-v1',               // the Dashboard's saved copy
   lastKey: 'enumerated-last-v1',
   boardThemeKey: 'ui-theme',
   app: 'tasks',                                 // or 'obs', from ?v=obs
@@ -1219,7 +1225,7 @@ function setRoot(r){
 var core = dbxCore(CFG);
 CFG.app = /[?&]v=obs\b/.test(location.search) ? 'obs' : 'tasks';
 // iOS closes an app that has been in the background for a while and starts it again from its
-// first page. If that happens within half an hour, go back to the Observatory page it was on.
+// first page. If that happens within half an hour, go back to the Dashboard page it was on.
 (function(){
   try{
     if(sessionStorage.getItem('enum-open') || CFG.app === 'obs' || location.hash) return;
@@ -1406,7 +1412,7 @@ function handOver(html){
   document.close();
 }
 
-// The Observatory: open from the saved copy at once and catch up afterwards, or save it now.
+// The Dashboard: open from the saved copy at once and catch up afterwards, or save it now.
 function seedObservatory(html){
   var name = (/indexedDB\.open\('([^']+)',\s*1\)/.exec(html) || [])[1];
   if(!name) return Promise.resolve();
@@ -1440,7 +1446,7 @@ async function openObservatory(){
 async function boot(){
   show('loading');
   var obs = CFG.app === 'obs';
-  $('loadingText').textContent = obs ? 'Opening the Observatory…' : 'Loading your board from Dropbox…';
+  $('loadingText').textContent = obs ? 'Opening the Dashboard…' : 'Loading your board from Dropbox…';
   $('progress').classList.add('hidden');
   $('loadError').classList.add('hidden');
   $('loadActions').classList.add('hidden');
@@ -1448,7 +1454,7 @@ async function boot(){
   if(!s.refreshToken){ showSetup(); return; }
   if(!s.root){ showSetup('Enter the Dropbox folder that holds the board, then connect again.'); return; }
   setRoot(s.root);
-  $('otherBtn').textContent = obs ? 'Open tasks' : 'Open the Observatory (saved copy)';
+  $('otherBtn').textContent = obs ? 'Open tasks' : 'Open the Dashboard (saved copy)';
   $('otherBtn').classList.toggle('hidden', !obs && !(await store.info()));
   try{
     if(obs){ await openObservatory(); return; }
@@ -1457,7 +1463,7 @@ async function boot(){
     handOver(html);
   }catch(e){
     if(e.dbxAuth){ showSetup('Dropbox needs approving again. ' + e.message); return; }
-    $('loadingText').textContent = obs ? 'The Observatory could not load.' : 'The board could not load.';
+    $('loadingText').textContent = obs ? 'The Dashboard could not load.' : 'The board could not load.';
     $('progress').classList.add('hidden');
     $('loadError').textContent = e.message;
     $('loadError').classList.remove('hidden');

@@ -1,7 +1,7 @@
 {
   "name": "Enumerated",
   "short_name": "Enumerated",
-  "description": "Task board, read from and saved to Dropbox.",
+  "description": "Dashboard, wiki and tasks, read from and saved to Dropbox.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
