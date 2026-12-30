@@ -847,7 +847,9 @@ function vaultStore(core, cfg){
   }
   async function load(){
     await info();
-    try{ var all = await tx('readonly', function(f){ return f.getAll(); }); idx = new Map(all.map(function(r){ return [r.p, r]; })); }catch(e){}
+    try{ var all = await tx('readonly', function(f){ return f.getAll(); }); idx = new Map(all.map(function(r){ return [r.p, r]; })); }catch(e){ idx = new Map(); if(meta) meta.v = 0; }
+    // Storage can lose files and still hold the note that says the copy is complete. Then list the folder afresh.
+    if(meta && idx.size < (meta.count || 1)) meta.v = 0;
     return meta;
   }
   async function clear(){
@@ -935,7 +937,7 @@ function vaultStore(core, cfg){
     light.forEach(function(r){ idx.set(r.p, r); changed.push(r.p); });
     drop = drop.concat(missing.filter(function(p){ return idx.has(p); }));
     drop.forEach(function(p){ idx.delete(p); changed.push(p); });
-    meta = { complete: true, v: V, cursor: got.cursor, root: String(cfg.rootPath).toLowerCase(), at: Date.now() };
+    meta = { complete: true, v: V, count: idx.size, cursor: got.cursor, root: String(cfg.rootPath).toLowerCase(), at: Date.now() };
     try{
       await tx('readwrite', function(f, m){
         light.forEach(function(r){ f.put(r); });
@@ -944,6 +946,12 @@ function vaultStore(core, cfg){
       });
     }catch(e){}
     return changed;
+  }
+  // The Dashboard page is missing from the saved copy: list the whole folder again, then ask for the page by name.
+  async function mend(progress){
+    if(meta) meta.v = 0;
+    await sync(progress);
+    if(!api.page()){ var r = await fetchText('Enumerated.html'); if(r) await put([r]); }
   }
   // A file just saved from this device.
   async function saved(p, r){
@@ -958,9 +966,10 @@ function vaultStore(core, cfg){
     if(r.text == null){ r = await fetchText(p) || idx.get(p); await put([r]); }
     return r.text;
   }
-  return { load: load, info: info, sync: sync, clear: clear, saved: saved, text: text, put: put,
+  var api = { load: load, info: info, sync: sync, mend: mend, clear: clear, saved: saved, text: text, put: put,
            get: function(p){ return idx.get(p); },
            page: function(){ return idx.get('Enumerated.html') || idx.get('vault-home.html'); },   /* the older name still works */ all: function(){ return idx; }, state: function(){ return meta; } };
+  return api;
 }
 
 /* ======================================================================
@@ -1004,10 +1013,12 @@ function appPages(core, cfg, store, api){
     home: 'M4 11.2 12 4.5l8 6.7M6 9.8V19h4.4v-5h3.2v5H18V9.8',
     map: 'M7.6 7.4l3.1 3.3M13.6 11.1l3.2-3.4M12.4 14.2l.9 2.8M10 13.4l-3 1.9M7.9 6A2 2 0 1 1 3.9 6a2 2 0 0 1 4 0ZM20.3 6.2a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM7.2 16.4a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM15.8 18.8a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
     wiki: 'M12 6.6C10.2 5.3 7.6 4.8 4 5v13c3.600-.2 6.200.3 8 1.600 1.800-1.300 4.400-1.800 8-1.600V5c-3.600-.2-6.200.3-8 1.600Zm0 0v13',
+    write: 'M5 19l.9-3.900L16.300 4.700a1.600 1.600 0 0 1 2.300 0l.7.7a1.600 1.600 0 0 1 0 2.300L8.900 18.100 5 19ZM14.500 6.500l3 3',
+    about: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM12 11.300v4.700M12 8v.1',
     find: 'M15.6 15.600 20 20M17.500 11a6.500 6.500 0 1 1-13 0 6.500 6.500 0 0 1 13 0Z',
     tasks: 'M4 6.500l1.500 1.500L8.200 5M4 12.300l1.500 1.500 2.700-3M4 18.100l1.500 1.500 2.700-3M11.500 6.700H20M11.500 12.500H20M11.500 18.300H20'
   };
-  var TABS = [['home', 'Dashboard'], ['tasks', 'Tasks'], ['wiki', 'Wiki'], ['map', 'Graph'], ['find', 'Search']], bar;
+  var TABS = [['home', 'Dashboard'], ['tasks', 'Tasks'], ['wiki', 'Wiki'], ['map', 'Graph'], ['write', 'Write'], ['about', 'About']], bar;   // same pages and order as the bar on wider screens
   var TAB_CSS = '#cv-tabs{display:none;}@media (max-width: 600px){' +
     '#cv-tabs{position:fixed;left:0;right:0;bottom:0;z-index:150;display:flex;padding:5px 6px calc(3px + max(6px, env(safe-area-inset-bottom) - 8px));background:color-mix(in srgb, var(--bg) 93%, transparent);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);border-top:.5px solid var(--border, var(--line));}' +
     '#cv-tabs button{flex:1 1 0;min-width:0;min-height:48px;margin:0;padding:3px 0;border:0;background:none;box-shadow:none;border-radius:10px;color:var(--muted, var(--mute));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:600 11px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}' +
@@ -1020,8 +1031,7 @@ function appPages(core, cfg, store, api){
   function paintTabs(){ if(bar) [].forEach.call(bar.children, function(b){ if(b.dataset.tab === current()) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }); }
   function press(tab){
     if(tab === 'tasks'){ if(isObs) go('tasks'); else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-    if(!isObs){ go('obs', tab === 'find' ? '#home?find' : '#' + tab); return; }
-    if(tab === 'find'){ var f = document.getElementById('findBtn'); if(f) f.click(); return; }
+    if(!isObs){ go('obs', '#' + tab); return; }
     if(location.hash === '#' + tab || (tab === 'home' && !location.hash)) window.scrollTo({ top: 0, behavior: 'smooth' });
     else location.hash = tab;
   }
@@ -1109,17 +1119,19 @@ function appPages(core, cfg, store, api){
   }, true);
 
   // ---------- phone layout ----------
-  var OBS_CSS = '.gatesky .gate:not(:has(p[style*="F2C14E"])){visibility:hidden;}#cv-top,#cv-undo,#cv-back{display:none;}@media (min-width: 601px){#cv-cancel{display:none;}}@media (max-width: 600px){' +
+  var OBS_CSS = '.gatesky .gate:not(:has(p[style*="F2C14E"])){visibility:hidden;}#cv-top,#cv-undo,#cv-back,#cv-find{display:none;}@media (min-width: 601px){#cv-cancel{display:none;}}@media (max-width: 600px){' +
     ':root{--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;--disp:ui-serif,"New York",Georgia,serif;}' +
     'body{-webkit-tap-highlight-color:transparent;padding-bottom:calc(64px + env(safe-area-inset-bottom));}' +
     'button,a,summary{touch-action:manipulation;}input,textarea,select{font-size:16px !important;}' +
     /* top: a title with one status line, and three buttons */
     '.bar{flex-wrap:nowrap !important;background:color-mix(in srgb, var(--bg) 88%, transparent) !important;-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);color:var(--ink) !important;gap:8px !important;padding:calc(6px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 8px max(16px,env(safe-area-inset-left)) !important;}' +
+    '@media (max-width: 380px){#cv-title{font-size:22px !important;}#cv-tabs button{font-size:10px !important;}}' +
     '.bar nav,.bar .gap,.bar .brand,#findBtn,#tools{display:none !important;}' +
     '#cv-top{display:block;flex:1 1 0;min-width:0;}#cv-title{font:700 25px/1.15 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}#cv-sub{font:500 12px/1.3 var(--sans);color:var(--mute);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
     '.bar #askTop,.bar button{color:var(--ink) !important;background:var(--panel) !important;border:.5px solid var(--line) !important;border-radius:11px !important;min-height:38px !important;padding:6px 12px !important;font:600 14px var(--sans) !important;flex:0 0 auto;}' +
     '.bar #cv-back:not([hidden]){display:inline-flex;align-items:center;justify-content:center;width:38px;padding:0 !important;}#cv-undo:not([hidden]){display:inline-flex !important;align-items:center;justify-content:center;width:38px;padding:0 !important;font-size:20px !important;}' +
-    '#cv-back svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;}' +
+    '.bar #cv-find{display:inline-flex;align-items:center;justify-content:center;width:42px;padding:0 !important;}' +
+    '#cv-back svg,#cv-find svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;}' +
     /* home */
     '.hero{min-height:min(52vh,430px) !important;}.hero .say{padding:18px 16px !important;}.hero h1{font-size:32px !important;}' +
     '.wrap{padding:16px 12px 28px !important;gap:16px !important;}.cols{gap:16px !important;}.card{padding:18px 16px !important;border-radius:16px !important;}' +
@@ -1139,17 +1151,12 @@ function appPages(core, cfg, store, api){
     '.toast{width:max-content;max-width:calc(100vw - 24px);}' +
     '.desk{padding:12px 12px 28px !important;}.desk textarea{min-height:38dvh !important;}' +
   '}';
-  var TITLES = { home: 'Enumerated', map: 'Graph', wiki: 'Wiki', write: 'Write', doc: 'File' };
+  var TITLES = { home: 'Enumerated', map: 'Graph', wiki: 'Wiki', write: 'Write', about: 'About', doc: 'File' };
   function paintTop(){
-    var a = (location.hash.slice(1).split('?')[0] || 'home').split('/'), deep = a.length > 1 && a[0] !== 'home' && a[0] !== 'write';
+    var a = (location.hash.slice(1).split('?')[0] || 'home').split('/'), deep = a.length > 1 && a[0] !== 'home' && a[0] !== 'write' && a[0] !== 'about';
     document.getElementById('cv-title').textContent = TITLES[a[0]] || 'Enumerated';
-    document.getElementById('cv-back').hidden = !(deep || a[0] === 'write');
+    document.getElementById('cv-back').hidden = !deep;
     var b = document.querySelector('.bar'); document.documentElement.style.setProperty('--cv-top', b.offsetHeight + 'px');
-  }
-  function wantsFind(){   // Search pressed on the board: open it once the vault is in
-    if(!/\?find$/.test(location.hash)) return;
-    history.replaceState(null, '', location.pathname + location.search + '#home');
-    var n = 0, t = setInterval(function(){ if(document.querySelector('.hero') || ++n > 80){ clearInterval(t); var f = document.getElementById('findBtn'); if(f) f.click(); } }, 100);
   }
   function mountObs(){
     var st = el('style'); st.id = 'cv-obs-css'; st.textContent = OBS_CSS; document.head.appendChild(st);
@@ -1166,6 +1173,9 @@ function appPages(core, cfg, store, api){
     }
     var undo = el('button', '', '↶'); undo.id = 'cv-undo'; undo.setAttribute('aria-label', 'Undo'); undo.title = 'Undo'; undo.type = 'button'; undo.hidden = true;
     b.insertBefore(top, b.firstChild); b.insertBefore(back, b.firstChild); b.insertBefore(undo, document.getElementById('askTop'));
+    var look = el('button'); look.id = 'cv-find'; look.type = 'button'; look.setAttribute('aria-label', 'Search'); look.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON.find + '"/></svg>';
+    look.onclick = function(){ var f = document.getElementById('findBtn'); if(f) f.click(); };
+    b.insertBefore(look, document.getElementById('askTop').nextSibling);
     var u = document.getElementById('undoB');
     if(u){ undo.onclick = function(){ u.click(); }; new MutationObserver(function(){ undo.hidden = u.disabled; }).observe(u, { attributes: true, attributeFilter: ['disabled'] }); undo.hidden = u.disabled; }
     var ask = document.getElementById('askTop'); if(ask) ask.textContent = phone.matches ? 'Ask Claude' : ask.textContent;
@@ -1181,7 +1191,7 @@ function appPages(core, cfg, store, api){
       var f = view.querySelector('.wrap > p.small:last-child'); if(f && /from your disk/.test(f.textContent)) f.textContent = 'Read from the copy on this device, kept in step with Dropbox. Nothing else leaves it unless you use Ask Claude, which sends the page name or the task\'s wording.';
     };
     new MutationObserver(tidy).observe(view, { childList: true }); tidy();
-    mountTabs(); paintTop(); wantsFind();
+    mountTabs(); paintTop();
     window.addEventListener('hashchange', paintTop); window.addEventListener('resize', paintTop);
     ready.then(function(){ var m = store.state(); if(m) sub('Copy from ' + when(m.at)); return refresh(false); }).catch(function(e){ api.note('Opening: ' + e.message); sub('Could not open the vault'); if(e.dbxAuth) api.offerReconnect(); });
     setInterval(function(){ if(!document.hidden) refresh(false); }, cfg.obsRefreshMs || 30000);
@@ -1434,7 +1444,8 @@ async function openObservatory(){
   if(!m || !m.complete || !store.page()){
     $('loadingText').textContent = 'Saving your vault on this device. This happens once.';
     $('progress').classList.remove('hidden');
-    await store.sync(function(done, total, bytes){
+    var known = m && m.complete;
+    await store[known ? 'mend' : 'sync'](function(done, total, bytes){
       $('progressBar').style.width = Math.round(done / total * 100) + '%';
       $('progressText').textContent = done + ' of ' + total + ' files, ' + (bytes / 1e6).toFixed(1) + ' MB in all';
     });
