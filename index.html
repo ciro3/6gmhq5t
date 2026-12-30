@@ -1007,7 +1007,7 @@ function appPages(core, cfg, store, api){
     find: 'M15.6 15.600 20 20M17.500 11a6.500 6.500 0 1 1-13 0 6.500 6.500 0 0 1 13 0Z',
     tasks: 'M4 6.500l1.500 1.500L8.200 5M4 12.300l1.500 1.500 2.700-3M4 18.100l1.500 1.500 2.700-3M11.500 6.700H20M11.500 12.500H20M11.500 18.300H20'
   };
-  var TABS = [['home', 'Dashboard'], ['map', 'Graph'], ['wiki', 'Wiki'], ['find', 'Search'], ['tasks', 'Tasks']], bar;
+  var TABS = [['home', 'Dashboard'], ['tasks', 'Tasks'], ['wiki', 'Wiki'], ['map', 'Graph'], ['find', 'Search']], bar;
   var TAB_CSS = '#cv-tabs{display:none;}@media (max-width: 600px){' +
     '#cv-tabs{position:fixed;left:0;right:0;bottom:0;z-index:150;display:flex;padding:5px 6px calc(3px + max(6px, env(safe-area-inset-bottom) - 8px));background:color-mix(in srgb, var(--bg) 93%, transparent);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);border-top:.5px solid var(--border, var(--line));}' +
     '#cv-tabs button{flex:1 1 0;min-width:0;min-height:48px;margin:0;padding:3px 0;border:0;background:none;box-shadow:none;border-radius:10px;color:var(--muted, var(--mute));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:600 11px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}' +
