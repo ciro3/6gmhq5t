@@ -806,8 +806,8 @@ function shimMain(core, cfg, store, appPages){
 function vaultStore(core, cfg){
   'use strict';
   var idx = new Map();      // path inside the folder -> { p, rev, size, mod, text? }
-  var meta = null, dbp = null, gen = {}, syncing = null;
-  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|Enumerated\.html|vault-home\.html)$/, V = 2;   // V goes up when TOP or KEEP does, so the folder is listed afresh
+  var meta = null, loaded = false, dbp = null, gen = {}, syncing = null;
+  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|Enumerated\.html|vault-home\.html)$/, V = 3;   // V goes up when TOP or KEEP does, so the folder is listed afresh
   function keep(p){ return TOP.test(p) || (KEEP.test(p) && !/(^|\/)(__pycache__|node_modules|\.[^\/]+)\//.test(p)); }
   // The text the Dashboard reads as it opens. Everything else is fetched when it is opened.
   function wantText(p, size){
@@ -847,9 +847,12 @@ function vaultStore(core, cfg){
   }
   async function load(){
     await info();
-    try{ var all = await tx('readonly', function(f){ return f.getAll(); }); idx = new Map(all.map(function(r){ return [r.p, r]; })); }catch(e){ idx = new Map(); if(meta) meta.v = 0; }
-    // Storage can lose files and still hold the note that says the copy is complete. Then list the folder afresh.
-    if(meta && idx.size < (meta.count || 1)) meta.v = 0;
+    var read = true;
+    try{ var all = await tx('readonly', function(f){ return f.getAll(); }); idx = new Map(all.map(function(r){ return [r.p, r]; })); }catch(e){ idx = new Map(); read = false; }
+    loaded = true;
+    // Storage can lose files and still hold the note that says the copy is complete. Unless the
+    // number of files matches that note, the copy counts as unfinished and the folder is listed afresh.
+    if(meta && (!read || meta.v !== V || !(idx.size >= meta.count))) meta.complete = false;
     return meta;
   }
   async function clear(){
@@ -894,7 +897,7 @@ function vaultStore(core, cfg){
     return syncing;
   }
   async function run(progress){
-    if(!meta) await load();
+    if(!loaded) await load();
     var cursor = meta && meta.complete && meta.v === V ? meta.cursor : null, got;
     try{ got = await pull(cursor); }
     catch(e){ if(cursor && e.status === 409){ cursor = null; got = await pull(null); } else throw e; }
@@ -949,7 +952,7 @@ function vaultStore(core, cfg){
   }
   // The Dashboard page is missing from the saved copy: list the whole folder again, then ask for the page by name.
   async function mend(progress){
-    if(meta) meta.v = 0;
+    if(meta) meta.complete = false;
     await sync(progress);
     if(!api.page()){ var r = await fetchText('Enumerated.html'); if(r) await put([r]); }
   }
@@ -1058,7 +1061,7 @@ function appPages(core, cfg, store, api){
   if(!isObs) return { mount: mountBoard, go: go };
 
   // ---------- the Dashboard's folder ----------
-  var ready = store.load().then(function(m){ return m && m.complete ? null : store.sync(); });
+  var ready = store.load().then(function(m){ return m && m.complete ? null : store.sync().catch(function(e){ if(!store.all().size) throw e; }); });   // offline: show what there is
   function VaultFile(p){ var r = store.get(p); this.p = p; this.name = p.split('/').pop(); this.size = r.size; this.lastModified = r.mod; this.type = ''; }
   VaultFile.prototype.text = function(){ return store.text(this.p); };
   function inside(path){ return path.length > cfg.rootPath.length ? path.slice(cfg.rootPath.length + 1) + '/' : ''; }
@@ -1442,13 +1445,14 @@ function seedObservatory(html){
 async function openObservatory(){
   var m = await store.load();
   if(!m || !m.complete || !store.page()){
-    $('loadingText').textContent = 'Saving your vault on this device. This happens once.';
+    $('loadingText').textContent = m ? 'Bringing the copy on this device up to date.' : 'Saving your vault on this device. This happens once.';
     $('progress').classList.remove('hidden');
-    var known = m && m.complete;
-    await store[known ? 'mend' : 'sync'](function(done, total, bytes){
-      $('progressBar').style.width = Math.round(done / total * 100) + '%';
-      $('progressText').textContent = done + ' of ' + total + ' files, ' + (bytes / 1e6).toFixed(1) + ' MB in all';
-    });
+    try{
+      await store.mend(function(done, total, bytes){
+        $('progressBar').style.width = Math.round(done / total * 100) + '%';
+        $('progressText').textContent = done + ' of ' + total + ' files, ' + (bytes / 1e6).toFixed(1) + ' MB in all';
+      });
+    }catch(e){ if(!store.page()) throw e; }        // no connection: open with what is here
   }
   var page = store.page();
   if(!page) throw new Error(CFG.rootPath + '/Enumerated.html was not found in Dropbox.');
