@@ -282,7 +282,14 @@ function shimMain(core, cfg, store, appPages){
   DbxFileHandle.prototype.isSameEntry = async function(o){ return !!o && o.kind === this.kind && lower(o.path) === lower(this.path); };
   DbxFileHandle.prototype.getFile = async function(){
     var key = lower(this.path);
-    var meta = await core.metadata(this.path);
+    var meta;
+    try{ meta = await core.metadata(this.path); }
+    catch(e){
+      var mine = cfg.merged && !e.status && !e.dbxAuth && this.path.indexOf(cfg.rootPath + '/') === 0 && store.get(this.path.slice(cfg.rootPath.length + 1));
+      if(!mine || mine.text == null) throw e;
+      if(!cache[key]) cache[key] = { rev: mine.rev, blob: new Blob([mine.text]), lastModified: mine.mod };   // no connection: the copy on this device. A save still goes through only on this exact revision
+      return new File([cache[key].blob], this.name, { type: 'text/markdown', lastModified: cache[key].lastModified });
+    }
     if(!meta) throw domErr('NotFoundError', this.path + ' is not in Dropbox.');
     var c = cache[key];
     var kept = cfg.app === 'obs' && (!c || c.rev !== meta.rev) && this.path.indexOf(cfg.rootPath + '/') === 0 && store.get(this.path.slice(cfg.rootPath.length + 1));
@@ -439,14 +446,30 @@ function shimMain(core, cfg, store, appPages){
       }
     });
   }
-  try{
+  function scrubIn(root){
     new MutationObserver(function(muts){
       muts.forEach(function(m){
         if(m.type === 'attributes') scrub(m.target);
         else m.addedNodes.forEach(scrub);
       });
-    }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'onclick', 'onmouseover', 'onfocus', 'onerror', 'onload'] });
-  }catch(e){}
+    }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'onclick', 'onmouseover', 'onfocus', 'onerror', 'onload'] });
+  }
+  try{ scrubIn(document.documentElement); }catch(e){}
+  // The merged version keeps Tasks in a shadow root, which page styles and watchers don't reach. So they are added to it here.
+  var tasksRoot = null;
+  if(cfg.merged){
+    var attach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function(o){
+      var root = attach.call(this, o); if(this.id !== 'tkHost') return root;
+      tasksRoot = root; scrubIn(root);
+      Promise.resolve().then(function(){
+        var st = document.createElement('style'); st.textContent = (PHONE_CSS + pages.tabCss).replace(/:root/g, '.troot').replace(/\bbody\{/g, '.tbody{'); root.appendChild(st);
+        var waiting = false; phoneText();
+        new MutationObserver(function(){ if(waiting) return; waiting = true; requestAnimationFrame(function(){ waiting = false; phoneText(); }); }).observe(root, { childList: true, subtree: true, characterData: true });
+      });
+      return root;
+    };
+  }
 
   window.addEventListener('error', function(e){ note('Page error: ' + (e.message || e.type)); });
   window.addEventListener('unhandledrejection', function(e){ note('Unhandled: ' + ((e.reason && e.reason.message) || e.reason)); });
@@ -476,8 +499,9 @@ function shimMain(core, cfg, store, appPages){
   }
   function closeSheet(){ if(sheet){ sheet.remove(); sheet = null; } }
   function reloadBoard(){ location.reload(); }
-  function openSheet(){
+  async function openSheet(){
     if(sheet){ closeSheet(); return; }
+    if(cfg.app !== 'obs' && !store.state()) try{ await store.load(); }catch(e){}   // to know if there is a merged version to offer
     var obs = cfg.app === 'obs';
     sheet = el('div', 'position:fixed;inset:0;z-index:400;background:rgba(0,0,0,0.35);display:flex;align-items:flex-end;justify-content:center;');
     sheet.onclick = function(e){ if(e.target === sheet) closeSheet(); };
@@ -514,6 +538,15 @@ function shimMain(core, cfg, store, appPages){
       if(ins) btn('Insights', false, function(){ closeSheet(); ins.click(); });
       if(u && !u.disabled) btn(u.textContent.replace(/^\W+/, ''), false, function(){ closeSheet(); u.click(); });
     }
+    if(cfg.merged || store.merged()){
+      card.appendChild(el('div', 'font-weight:600;margin-top:14px;', cfg.merged ? 'You are trying the merged version' : 'Merged version (test)'));
+      card.appendChild(el('div', 'color:var(--muted,var(--mute,#5C7269));font-size:12.5px;', cfg.merged ? 'Tasks and the Dashboard are one page here. Both versions use the same files, so nothing is lost by going back.' : 'Tasks and the Dashboard in one page, so switching is instant. This device only, and you can go back from this same menu.'));
+      btn(cfg.merged ? 'Go back to the regular version' : 'Try the merged version', false, function(){
+        if(hasUnsaved()){ closeSheet(); showPtr('Your last change is still saving. Try again in a moment.', 3500); return; }
+        try{ if(cfg.merged) localStorage.removeItem(cfg.tryKey); else localStorage.setItem(cfg.tryKey, '0'); }catch(e){}
+        location.assign('./');
+      });
+    }
     card.appendChild(el('div', 'font-weight:600;margin-top:14px;', 'Dropbox'));
     card.appendChild(el('div', 'color:var(--muted,var(--mute,#5C7269));font-size:12.5px;margin-bottom:12px;', obs ? 'A copy of the vault is kept on this device so it opens quickly and works without a connection. Only files that changed are downloaded again. Ticks and changes go straight to Dropbox.' : 'This board reads ' + cfg.tasksPath + ' from Dropbox. Saves go through only if the file has not changed since it was read, and are held while the lock file exists.'));
     function btn(text, primary, fn){
@@ -528,7 +561,7 @@ function shimMain(core, cfg, store, appPages){
     btn(obs ? 'Check Dropbox now' : 'Reload board from Dropbox', false, obs ? function(){ closeSheet(); refreshNow(true); } : reloadBoard);
     if(obs) btn('Clear the saved copy', false, async function(){
       if(!confirm('Clear the copy of the vault kept on this device? Your files in Dropbox are not touched. It downloads again the next time you open the Dashboard.')) return;
-      await store.clear(); pages.go('tasks');
+      await store.clear(); if(cfg.merged) location.reload(); else pages.go('tasks');
     });
     btn('Disconnect Dropbox on this phone', false, async function(){
       if(!confirm('Disconnect Dropbox? You will need to approve again to use the board here.')) return;
@@ -592,7 +625,7 @@ function shimMain(core, cfg, store, appPages){
     if(autoHideMs) ptrTimer = setTimeout(hidePtr, autoHideMs);
   }
   function hidePtr(){ if(ptr) ptr.style.transform = 'translate(-50%,-80px)'; }
-  function hasUnsaved(){ var sp = document.getElementById('statusPill'); return !!(sp && /unsaved|not saved/i.test(sp.textContent)); }
+  function hasUnsaved(){ if(cfg.merged) return !!(window.__tasks && window.__tasks.dirty); var sp = document.getElementById('statusPill'); return !!(sp && /unsaved|not saved/i.test(sp.textContent)); }
   function nudgeBoard(){ window.dispatchEvent(new Event('focus')); }
   var refreshing = false;
   async function refreshNow(manual){
@@ -717,13 +750,14 @@ function shimMain(core, cfg, store, appPages){
   var STATUS_SHORT = [[/^saved/i, 'Saved ✓'], [/^unsaved/i, 'Unsaved…'], [/^not saved/i, 'Not saved'], [/^read-only/i, 'Read-only'], [/^not loaded/i, 'Loading…']];
   function phoneText(){
     if(!phoneQuery.matches) return;
-    var t = document.querySelector('.completed-toggle span:last-child');
+    var doc = tasksRoot || document;
+    var t = doc.querySelector('.completed-toggle span:last-child');
     if(t && t.textContent.length > 20) t.textContent = 'Hide completed items';
-    var q = document.getElementById('quickInput');
+    var q = doc.getElementById('quickInput');
     if(q && q.placeholder.length > 30) q.placeholder = 'Quick-add to Quick Capture…';
-    var r = document.getElementById('reloadBtn');
+    var r = doc.getElementById('reloadBtn');
     if(r && r.textContent !== '↻'){ r.textContent = '↻'; r.title = 'Re-read TASKS.md from Dropbox'; r.setAttribute('aria-label', 'Refresh'); }
-    var sp = document.getElementById('statusPill');
+    var sp = doc.getElementById('statusPill');
     if(sp){
       for(var i = 0; i < STATUS_SHORT.length; i++){
         if(STATUS_SHORT[i][0].test(sp.textContent) && sp.textContent !== STATUS_SHORT[i][1]){ sp.textContent = STATUS_SHORT[i][1]; break; }
@@ -766,7 +800,7 @@ function shimMain(core, cfg, store, appPages){
       document.body.appendChild(pill);
     }
     paintPill();
-    try{ pages.mount(); }catch(e){ note('Pages: ' + e.message); }
+    try{ pages.mount(); if(cfg.merged) localStorage.setItem(cfg.tryKey, '0'); }catch(e){ note('Pages: ' + e.message); }
     if(cfg.app !== 'obs') phoneText();
     wireSectionPicker();
     var pending = false;
@@ -807,7 +841,7 @@ function vaultStore(core, cfg){
   'use strict';
   var idx = new Map();      // path inside the folder -> { p, rev, size, mod, text? }
   var meta = null, loaded = false, dbp = null, gen = {}, syncing = null;
-  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|Enumerated\.html|vault-home\.html)$/, V = 3;   // V goes up when TOP or KEEP does, so the folder is listed afresh
+  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|Enumerated\.html|Enumerated-merged-try\.html|vault-home\.html)$/, V = 4;   // V goes up when TOP or KEEP does, so the folder is listed afresh
   function keep(p){ return TOP.test(p) || (KEEP.test(p) && !/(^|\/)(__pycache__|node_modules|\.[^\/]+)\//.test(p)); }
   // The text the Dashboard reads as it opens. Everything else is fetched when it is opened.
   function wantText(p, size){
@@ -971,7 +1005,8 @@ function vaultStore(core, cfg){
   }
   var api = { load: load, info: info, sync: sync, mend: mend, clear: clear, saved: saved, text: text, put: put,
            get: function(p){ return idx.get(p); },
-           page: function(){ return idx.get('Enumerated.html') || idx.get('vault-home.html'); },   /* the older name still works */ all: function(){ return idx; }, state: function(){ return meta; } };
+           merged: function(){ return idx.get('Enumerated-merged-try.html'); },
+           page: function(){ return (cfg.merged && api.merged()) || idx.get('Enumerated.html') || idx.get('vault-home.html'); },   /* the older name still works */ all: function(){ return idx; }, state: function(){ return meta; } };
   return api;
 }
 
@@ -998,6 +1033,7 @@ function appPages(core, cfg, store, api){
   }
   var leaving = false;
   async function go(app, hash){
+    if(cfg.merged){ location.hash = app === 'tasks' ? 'tasks' + (hash && hash.length > 1 ? '/' + hash.slice(1) : '') : (hash || '#home').slice(1); return; }   // one page: nothing to load
     if(leaving) return;
     if(!isObs && api.hasUnsaved()){
       leaving = true; api.showPtr('Saving your last change…');
@@ -1046,9 +1082,9 @@ function appPages(core, cfg, store, api){
   function press(tab){
     if(tab === 'more'){ openMore(more.hidden); return; }
     openMore(false);
-    if(tab === 'tasks'){ if(isObs) go('tasks'); else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if(tab === 'tasks' && !(cfg.merged && current() === 'tasks')){ if(isObs) go('tasks'); else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if(!isObs){ go('obs', '#' + tab); return; }
-    if(location.hash === '#' + tab || (tab === 'home' && !location.hash)) window.scrollTo({ top: 0, behavior: 'smooth' });
+    if(current() === 'tasks' && tab === 'tasks' || location.hash === '#' + tab || (tab === 'home' && !location.hash)) window.scrollTo({ top: 0, behavior: 'smooth' });
     else location.hash = tab;
   }
   function mountTabs(){
@@ -1114,7 +1150,7 @@ function appPages(core, cfg, store, api){
       var had = store.page(), rev = had && had.rev, ch = await store.sync();
       sub('Up to date at ' + clock(Date.now()));
       var now = store.page();
-      if(manual && now && now.rev !== rev){ api.showPtr('The Dashboard was updated, reopening…'); setTimeout(function(){ location.reload(); }, 400); return; }
+      if(manual && now && now.rev !== rev && !(cfg.merged && api.hasUnsaved())){ api.showPtr('The Dashboard was updated, reopening…'); setTimeout(function(){ location.reload(); }, 400); return; }
       if(ch.length) document.dispatchEvent(new Event('visibilitychange'));   // the page compares its folder and redraws what changed
       if(manual) api.showPtr(ch.length ? 'Updated from Dropbox ✓' : 'Up to date ✓', 1400);
     }catch(e){
@@ -1169,6 +1205,8 @@ function appPages(core, cfg, store, api){
     '#cv-cancel{float:right;border:0;background:none;color:var(--amber);font:600 16px var(--sans);min-height:56px;padding:0 16px;}.find input{width:calc(100% - 92px) !important;border-bottom:0 !important;}.find ul{clear:both;border-top:1px solid var(--line);}' +
     '.card[hidden]{display:none !important;}' +
     '.toast{width:max-content;max-width:calc(100vw - 24px);}' +
+    /* Tasks in the merged version has its own top row, as it does in the regular one */
+    '.on-tasks .bar{display:none !important;}.on-tasks #tkHost{padding-top:env(safe-area-inset-top);}.on-tasks::before{content:"";position:fixed;left:0;right:0;top:0;height:env(safe-area-inset-top);background:var(--bg);z-index:100;}' +
     '.desk{padding:12px 12px 28px !important;}.desk textarea{min-height:38dvh !important;}' +
   '}';
   var TITLES = { home: 'Enumerated', map: 'Graph', wiki: 'Wiki', write: 'Write', about: 'About', landscape: 'Landscape', career: 'Career', notes: 'Comments', doc: 'File' };
@@ -1176,7 +1214,7 @@ function appPages(core, cfg, store, api){
     var a = (location.hash.slice(1).split('?')[0] || 'home').split('/'), deep = a.length > 1 && a[0] !== 'home' && a[0] !== 'write' && a[0] !== 'about';
     document.getElementById('cv-title').textContent = TITLES[a[0]] || 'Enumerated';
     document.getElementById('cv-back').hidden = !deep;
-    var b = document.querySelector('.bar'); document.documentElement.style.setProperty('--cv-top', b.offsetHeight + 'px');
+    var b = document.querySelector('.bar'); setTimeout(function(){ if(b.offsetHeight) document.documentElement.style.setProperty('--cv-top', b.offsetHeight + 'px'); }, 0);
   }
   function mountObs(){
     var st = el('style'); st.id = 'cv-obs-css'; st.textContent = OBS_CSS; document.head.appendChild(st);
@@ -1218,7 +1256,7 @@ function appPages(core, cfg, store, api){
     document.addEventListener('visibilitychange', function(e){ if(e.isTrusted && !document.hidden) refresh(false); });
     window.addEventListener('online', function(){ refresh(false); });
   }
-  return { mount: mountObs, go: go, refresh: refresh };
+  return { mount: mountObs, go: go, refresh: refresh, tabCss: TAB_CSS };
 }
 
 /* ======================================================================
@@ -1231,6 +1269,7 @@ var CFG = {
   pkceKey: 'enumerated-pkce-v1',
   vaultDb: 'enumerated-vault-v1',               // the Dashboard's saved copy
   lastKey: 'enumerated-last-v1',
+  tryKey: 'enumerated-try-merged-v1',            // set on this device while it uses the merged version (one page for everything)
   boardThemeKey: 'ui-theme',
   app: 'tasks',                                 // or 'obs', from ?v=obs
   tokenUrl: 'https://api.dropboxapi.com/oauth2/token',
@@ -1255,6 +1294,19 @@ function setRoot(r){
 }
 var core = dbxCore(CFG);
 CFG.app = /[?&]v=obs\b/.test(location.search) ? 'obs' : 'tasks';
+// The merged version, being tried out. It turns itself off if it failed to open twice in a row, so there is always a way back.
+(function(){
+  try{
+    var n = localStorage.getItem(CFG.tryKey); if(n === null) return;
+    if(+n >= 2){ localStorage.removeItem(CFG.tryKey); return; }
+    CFG.merged = true;
+    if(CFG.app === 'obs') return;
+    CFG.app = 'obs';
+    var last = null; if(!sessionStorage.getItem('enum-open')) last = JSON.parse(localStorage.getItem(CFG.lastKey));
+    sessionStorage.setItem('enum-open', '1');
+    history.replaceState(null, '', './?v=obs' + (last && last.app === 'obs' && last.hash && Date.now() - last.at < 18e5 ? last.hash : '#tasks'));
+  }catch(e){}
+})();
 // iOS closes an app that has been in the background for a while and starts it again from its
 // first page. If that happens within half an hour, go back to the Dashboard page it was on.
 (function(){
@@ -1437,7 +1489,7 @@ function handOver(html){
   if(CFG.app === 'obs'){
     // Use the full screen, and the phone's own typefaces, so nothing waits on a font download.
     out = out.replace(/<meta name="viewport"[^>]*>/i, '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#EEF3EE" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0F1613" media="(prefers-color-scheme: dark)">');
-    if(innerWidth <= 600) out = out.replace(/<link[^>]+fonts\.googleapis\.com[^>]*>/i, '');
+    if(innerWidth <= 600) out = out.replace(/<link[^>]+fonts\.googleapis\.com[^>]*>/gi, '');
   }
   document.open();
   document.write(out);
@@ -1473,8 +1525,12 @@ async function openObservatory(){
   }
   var page = store.page();
   if(!page) throw new Error(CFG.rootPath + '/Enumerated.html was not found in Dropbox.');
-  await seedObservatory(page.text);
-  handOver(page.text);
+  if(CFG.merged && page !== store.merged()){ CFG.merged = false; try{ localStorage.removeItem(CFG.tryKey); }catch(e){} }   // the merged page is gone from Dropbox: back to the regular one
+  if(CFG.merged) try{ localStorage.setItem(CFG.tryKey, String((+localStorage.getItem(CFG.tryKey) || 0) + 1)); }catch(e){}   // set back to 0 once it's up
+  var html = await store.text(page.p);
+  await seedObservatory(html);
+  if(CFG.merged) await seedHandles(html);
+  handOver(html);
 }
 
 async function boot(){
