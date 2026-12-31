@@ -538,12 +538,12 @@ function shimMain(core, cfg, store, appPages){
       if(ins) btn('Insights', false, function(){ closeSheet(); ins.click(); });
       if(u && !u.disabled) btn(u.textContent.replace(/^\W+/, ''), false, function(){ closeSheet(); u.click(); });
     }
-    if(cfg.merged || store.merged()){
-      card.appendChild(el('div', 'font-weight:600;margin-top:14px;', cfg.merged ? 'You are trying the merged version' : 'Merged version (test)'));
-      card.appendChild(el('div', 'color:var(--muted,var(--mute,#5C7269));font-size:12.5px;', cfg.merged ? 'Tasks and the Dashboard are one page here. Both versions use the same files, so nothing is lost by going back.' : 'Tasks and the Dashboard in one page, so switching is instant. This device only, and you can go back from this same menu.'));
-      btn(cfg.merged ? 'Go back to the regular version' : 'Try the merged version', false, function(){
+    if(store.merged()){
+      card.appendChild(el('div', 'font-weight:600;margin-top:14px;', cfg.merged ? 'Older version' : 'You are using the older version'));
+      card.appendChild(el('div', 'color:var(--muted,var(--mute,#5C7269));font-size:12.5px;', cfg.merged ? 'Tasks on its own page, as before 31 December 2026. Both versions use the same files, so nothing is lost. This device only.' : 'The current one has Tasks and the Dashboard in one page. Both use the same files.'));
+      btn(cfg.merged ? 'Switch to the older version' : 'Switch to the current version', false, function(){
         if(hasUnsaved()){ closeSheet(); showPtr('Your last change is still saving. Try again in a moment.', 3500); return; }
-        try{ if(cfg.merged) localStorage.removeItem(cfg.tryKey); else localStorage.setItem(cfg.tryKey, '0'); }catch(e){}
+        try{ if(cfg.merged) localStorage.setItem(cfg.oldKey, '1'); else { localStorage.removeItem(cfg.oldKey); localStorage.setItem(cfg.tryKey, '0'); } sessionStorage.removeItem('enum-old'); }catch(e){}
         location.assign('./');
       });
     }
@@ -841,7 +841,7 @@ function vaultStore(core, cfg){
   'use strict';
   var idx = new Map();      // path inside the folder -> { p, rev, size, mod, text? }
   var meta = null, loaded = false, dbp = null, gen = {}, syncing = null;
-  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|Enumerated\.html|Enumerated-merged-try\.html|vault-home\.html)$/, V = 4;   // V goes up when TOP or KEEP does, so the folder is listed afresh
+  var KEEP = /^(wiki|raw|projects|playbooks|spaced_repetition|output)\//, TOP = /^(CLAUDE\.md|\.praw-lock|Enumerated\.html|Enumerated-backup\.html|vault-home\.html)$/, V = 5;   // V goes up when TOP or KEEP does, so the folder is listed afresh
   function keep(p){ return TOP.test(p) || (KEEP.test(p) && !/(^|\/)(__pycache__|node_modules|\.[^\/]+)\//.test(p)); }
   // The text the Dashboard reads as it opens. Everything else is fetched when it is opened.
   function wantText(p, size){
@@ -1005,8 +1005,9 @@ function vaultStore(core, cfg){
   }
   var api = { load: load, info: info, sync: sync, mend: mend, clear: clear, saved: saved, text: text, put: put,
            get: function(p){ return idx.get(p); },
-           merged: function(){ return idx.get('Enumerated-merged-try.html'); },
-           page: function(){ return (cfg.merged && api.merged()) || idx.get('Enumerated.html') || idx.get('vault-home.html'); },   /* the older name still works */ all: function(){ return idx; }, state: function(){ return meta; } };
+           /* Tasks and the Dashboard in one page. Known by the older version being kept beside it. */
+           merged: function(){ return idx.get('Enumerated-backup.html') && idx.get('Enumerated.html'); },
+           page: function(){ return (cfg.merged ? api.merged() : idx.get('Enumerated-backup.html')) || idx.get('Enumerated.html') || idx.get('vault-home.html'); },   /* the older name still works */ all: function(){ return idx; }, state: function(){ return meta; } };
   return api;
 }
 
@@ -1269,7 +1270,8 @@ var CFG = {
   pkceKey: 'enumerated-pkce-v1',
   vaultDb: 'enumerated-vault-v1',               // the Dashboard's saved copy
   lastKey: 'enumerated-last-v1',
-  tryKey: 'enumerated-try-merged-v1',            // set on this device while it uses the merged version (one page for everything)
+  tryKey: 'enumerated-try-merged-v1',            // times in a row the one-page version failed to open on this device
+  oldKey: 'enumerated-use-old-v1',               // set on this device while it uses the older version (Tasks on its own page)
   boardThemeKey: 'ui-theme',
   app: 'tasks',                                 // or 'obs', from ?v=obs
   tokenUrl: 'https://api.dropboxapi.com/oauth2/token',
@@ -1294,11 +1296,11 @@ function setRoot(r){
 }
 var core = dbxCore(CFG);
 CFG.app = /[?&]v=obs\b/.test(location.search) ? 'obs' : 'tasks';
-// The merged version, being tried out. It turns itself off if it failed to open twice in a row, so there is always a way back.
+// One page for everything is the default since 31 Dec 2026. If it failed to open twice in a row, the device goes to the older version, so there is always a way in.
 (function(){
   try{
-    var n = localStorage.getItem(CFG.tryKey); if(n === null) return;
-    if(+n >= 2){ localStorage.removeItem(CFG.tryKey); return; }
+    if(localStorage.getItem(CFG.oldKey) || sessionStorage.getItem('enum-old')) return;
+    if(+localStorage.getItem(CFG.tryKey) >= 2){ localStorage.removeItem(CFG.tryKey); localStorage.setItem(CFG.oldKey, '1'); return; }
     CFG.merged = true;
     if(CFG.app === 'obs') return;
     CFG.app = 'obs';
@@ -1525,7 +1527,7 @@ async function openObservatory(){
   }
   var page = store.page();
   if(!page) throw new Error(CFG.rootPath + '/Enumerated.html was not found in Dropbox.');
-  if(CFG.merged && page !== store.merged()){ CFG.merged = false; try{ localStorage.removeItem(CFG.tryKey); }catch(e){} }   // the merged page is gone from Dropbox: back to the regular one
+  if(CFG.merged && page !== store.merged()){ CFG.merged = false; try{ sessionStorage.setItem('enum-old', '1'); }catch(e){} }   // only the older version is on this device: use it until the app is opened again
   if(CFG.merged) try{ localStorage.setItem(CFG.tryKey, String((+localStorage.getItem(CFG.tryKey) || 0) + 1)); }catch(e){}   // set back to 0 once it's up
   var html = await store.text(page.p);
   await seedObservatory(html);
