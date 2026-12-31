@@ -811,7 +811,7 @@ function vaultStore(core, cfg){
   function keep(p){ return TOP.test(p) || (KEEP.test(p) && !/(^|\/)(__pycache__|node_modules|\.[^\/]+)\//.test(p)); }
   // The text the Dashboard reads as it opens. Everything else is fetched when it is opened.
   function wantText(p, size){
-    return size < 2e6 && (TOP.test(p) || /^(wiki|playbooks|spaced_repetition|output\/articles)\/.*\.(md|json)$/.test(p) || /^projects\/([^\/]+\/)?README\.md$/.test(p));
+    return size < 2e6 && (TOP.test(p) || /^(wiki|playbooks|spaced_repetition|output\/articles|output\/resumes)\/.*\.(md|json)$/.test(p) || /^projects\/([^\/]+\/)?README\.md$/.test(p));
   }
   function open(){
     if(!dbp) dbp = new Promise(function(ok, no){
@@ -1018,21 +1018,34 @@ function appPages(core, cfg, store, api){
     wiki: 'M12 6.6C10.2 5.3 7.6 4.8 4 5v13c3.600-.2 6.200.3 8 1.600 1.800-1.300 4.400-1.800 8-1.600V5c-3.600-.2-6.200.3-8 1.600Zm0 0v13',
     write: 'M5 19l.9-3.900L16.300 4.700a1.600 1.600 0 0 1 2.300 0l.7.7a1.600 1.600 0 0 1 0 2.300L8.900 18.100 5 19ZM14.500 6.500l3 3',
     about: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM12 11.300v4.700M12 8v.1',
+    landscape: 'M12 4.500 20 9l-8 4.500L4 9ZM4.500 12.700 12 17l7.500-4.300M4.500 16.200 12 20.500l7.500-4.300',
+    career: 'M4 8.500h16V19H4ZM9 8.500V6.200C9 5.500 9.500 5 10.200 5h3.600c.7 0 1.200.5 1.200 1.200v2.300M4 13h16M12 12v2',
+    more: 'M5.500 12v.1M12 12v.1M18.500 12v.1',
     find: 'M15.6 15.600 20 20M17.500 11a6.500 6.500 0 1 1-13 0 6.500 6.500 0 0 1 13 0Z',
     tasks: 'M4 6.500l1.500 1.500L8.200 5M4 12.300l1.500 1.500 2.700-3M4 18.100l1.500 1.500 2.700-3M11.500 6.700H20M11.500 12.500H20M11.500 18.300H20'
   };
-  var TABS = [['home', 'Dashboard'], ['tasks', 'Tasks'], ['wiki', 'Wiki'], ['map', 'Graph'], ['write', 'Write'], ['about', 'About']], bar;   // same pages and order as the bar on wider screens
+  var TABS = [['home', 'Dashboard'], ['tasks', 'Tasks'], ['wiki', 'Wiki'], ['map', 'Graph'], ['write', 'Write'], ['more', 'More']],
+      MORE = [['landscape', 'Landscape'], ['career', 'Career'], ['about', 'About']], bar, more;   // every page in the menu on wider screens: five in the bar, the rest under More
   var TAB_CSS = '#cv-tabs{display:none;}@media (max-width: 600px){' +
     '#cv-tabs{position:fixed;left:0;right:0;bottom:0;z-index:150;display:flex;padding:5px 6px calc(3px + max(6px, env(safe-area-inset-bottom) - 8px));background:color-mix(in srgb, var(--bg) 93%, transparent);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);border-top:.5px solid var(--border, var(--line));}' +
     '#cv-tabs button{flex:1 1 0;min-width:0;min-height:48px;margin:0;padding:3px 0;border:0;background:none;box-shadow:none;border-radius:10px;color:var(--muted, var(--mute));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:600 11px/1.2 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}' +
     '#cv-tabs svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}' +
     '#cv-tabs [aria-current]{color:var(--amber);}' +
+    '#cv-more{position:absolute;right:8px;bottom:calc(100% + 8px);width:216px;padding:6px;border-radius:16px;background:var(--panel);box-shadow:0 14px 40px -10px #0c1a1c88,0 0 0 .5px var(--border, var(--line));}#cv-more[hidden]{display:none;}' +
+    '#cv-tabs #cv-more button{width:100%;flex-direction:row;justify-content:flex-start;gap:12px;padding:0 12px;font-size:16px !important;color:var(--text, var(--ink));}#cv-tabs #cv-more [aria-current]{color:var(--amber);}' +
     '.main{padding-bottom:calc(96px + env(safe-area-inset-bottom)) !important;}' +
     '#cvbar{display:none !important;}.toast{bottom:calc(76px + env(safe-area-inset-bottom)) !important;}' +
   '}@media print{#cv-tabs{display:none !important;}}';
   function current(){ if(!isObs) return 'tasks'; var a = location.hash.slice(1).split('/')[0] || 'home'; return a === 'doc' ? 'home' : a; }
-  function paintTabs(){ if(bar) [].forEach.call(bar.children, function(b){ if(b.dataset.tab === current()) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }); }
+  function paintTabs(){
+    if(!bar) return;
+    var now = current(), under = MORE.some(function(t){ return t[0] === now; });
+    [].forEach.call(bar.querySelectorAll('[data-tab]'), function(b){ if(b.dataset.tab === now || (under && b.dataset.tab === 'more')) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  }
+  function openMore(on){ more.hidden = !on; bar.querySelector('[data-tab=more]').setAttribute('aria-expanded', String(on)); }
   function press(tab){
+    if(tab === 'more'){ openMore(more.hidden); return; }
+    openMore(false);
     if(tab === 'tasks'){ if(isObs) go('tasks'); else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if(!isObs){ go('obs', '#' + tab); return; }
     if(location.hash === '#' + tab || (tab === 'home' && !location.hash)) window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1041,12 +1054,16 @@ function appPages(core, cfg, store, api){
   function mountTabs(){
     var st = el('style'); st.id = 'cv-tabs-css'; st.textContent = TAB_CSS; document.head.appendChild(st);
     bar = el('nav'); bar.id = 'cv-tabs'; bar.setAttribute('aria-label', 'Pages');
-    TABS.forEach(function(t){
+    function tabButton(t){
       var b = el('button'); b.type = 'button'; b.dataset.tab = t[0];
-      b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON[t[0]] + '"/></svg><span>' + t[1] + '</span>';
+      b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"' + (t[0] === 'more' ? ' style="stroke-width:3"' : '') + '><path d="' + ICON[t[0]] + '"/></svg><span>' + t[1] + '</span>';
       b.onclick = function(){ press(t[0]); };
-      bar.appendChild(b);
-    });
+      return b;
+    }
+    TABS.forEach(function(t){ bar.appendChild(tabButton(t)); });
+    more = el('div'); more.id = 'cv-more'; MORE.forEach(function(t){ more.appendChild(tabButton(t)); }); bar.appendChild(more); openMore(false);
+    document.addEventListener('click', function(e){ if(!bar.contains(e.target)) openMore(false); });
+    window.addEventListener('scroll', function(){ if(!more.hidden) openMore(false); }, { passive: true });
     document.body.appendChild(bar); paintTabs();
     window.addEventListener('hashchange', paintTabs);
   }
@@ -1154,7 +1171,7 @@ function appPages(core, cfg, store, api){
     '.toast{width:max-content;max-width:calc(100vw - 24px);}' +
     '.desk{padding:12px 12px 28px !important;}.desk textarea{min-height:38dvh !important;}' +
   '}';
-  var TITLES = { home: 'Enumerated', map: 'Graph', wiki: 'Wiki', write: 'Write', about: 'About', doc: 'File' };
+  var TITLES = { home: 'Enumerated', map: 'Graph', wiki: 'Wiki', write: 'Write', about: 'About', landscape: 'Landscape', career: 'Career', notes: 'Comments', doc: 'File' };
   function paintTop(){
     var a = (location.hash.slice(1).split('?')[0] || 'home').split('/'), deep = a.length > 1 && a[0] !== 'home' && a[0] !== 'write' && a[0] !== 'about';
     document.getElementById('cv-title').textContent = TITLES[a[0]] || 'Enumerated';
@@ -1165,7 +1182,7 @@ function appPages(core, cfg, store, api){
     var st = el('style'); st.id = 'cv-obs-css'; st.textContent = OBS_CSS; document.head.appendChild(st);
     var b = document.querySelector('.bar'); if(!b) return;
     var back = el('button'); back.id = 'cv-back'; back.type = 'button'; back.setAttribute('aria-label', 'Back'); back.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500 8 12l6.500 6.500"/></svg>';
-    var from = history.length; back.onclick = function(){ if(history.length > from) history.back(); else location.hash = current() === 'wiki' ? 'wiki' : 'home'; };
+    var from = history.length; back.onclick = function(){ if(history.length > from) history.back(); else location.hash = /^(wiki|career|landscape)$/.test(current()) ? current() : 'home'; };
     var top = el('div'); top.id = 'cv-top'; var t = el('div'); t.id = 'cv-title'; var s = el('div', '', line || 'Opening…'); s.id = 'cv-sub'; top.appendChild(t); top.appendChild(s);
     var card = document.querySelector('.brand .nmD');      // tap the name for what it means
     if(card){
